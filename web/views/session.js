@@ -88,7 +88,7 @@ function stepHtml(s, i, highlight) {
       ${returned ? `<div class="returned" data-beat="in">↩ the agent ran the tool${returned > 1 ? "s" : ""} and sent back ${returned} result${returned > 1 ? "s" : ""} (shown under each call above)</div>` : ""}
       ${s.input.filter((m) => !m.paired).map((m) => messageHtml(m, sent, highlight)).join("")}
       ${s.error ? `<div class="msg blocked" data-beat="out"><span class="who">error</span>${esc(typeof s.error === "string" ? s.error : JSON.stringify(s.error))}</div>` : ""}
-      ${out.reasoning ? `<details class="reasoning"><summary>LLM's reasoning (${fmt(out.reasoning.length)} chars)</summary><div>${esc(out.reasoning)}</div></details>` : ""}
+      ${out.reasoning ? `<details class="reasoning" data-beat="out"><summary>LLM's reasoning (${fmt(out.reasoning.length)} chars)</summary><div>${esc(out.reasoning)}</div></details>` : ""}
       ${out.content ? `<div class="msg assistant ${blocked ? "blocked" : ""}" data-beat="out"><span class="who">${blocked ? "⛔ proxy, answering as the LLM: blocked" : "LLM"}</span>${answered(out.content)}</div>` : ""}
       ${toolCalls(s).map((tc) => toolHtml(tc, answered, highlight)).join("")}
     </div>

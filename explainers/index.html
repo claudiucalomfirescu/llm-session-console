@@ -220,6 +220,8 @@ footer { color: var(--muted); font-size: 13px; }
       <li><b>A day:</b> a timeline with one row per user and one bar per session, red and amber where the firewall flagged it; click a bar to open the session.</li>
       <li><b>A session:</b> a timeline strip of its LLM calls (width = latency), then the conversation step by step; each tool call is one card with its arguments and the result the agent sent back; the words the firewall matched are highlighted in the message; the raw JSON on demand.</li>
       <li><b>Replay:</b> play any session back message by message, pause, step, scrub, 1–8× speed, with a playhead on the strip; share it as a link.</li>
+      <li><b>Compare:</b> two periods or two users side by side: totals, day by day, and which users, tools and topics moved most.</li>
+      <li><b>Search and export:</b> find any message by its words, each hit being the call where they first appeared; save a session as one HTML page or any table as CSV.</li>
       <li><b>Firewall:</b> findings over time, a topic × level matrix, detectors and every admin action, each row opening the session at that call. Logs without a firewall just hide this layer.</li>
     </ul>
   </div>
@@ -231,20 +233,20 @@ footer { color: var(--muted); font-size: 13px; }
   <div class="two">
     <div class="panel cmds">
       <strong style="font-size:14px">See the demo</strong>
-      <pre class="code">git clone &lt;url&gt; llm-session-console
+      <pre class="code">git clone https://github.com/claudiucalomfirescu/llm-session-console
 cd llm-session-console
 python3 -m console
 <span class="k"># open http://127.0.0.1:8095/</span></pre>
       <strong style="font-size:14px">Use your own proxy log</strong>
       <pre class="code">python3 -m console --db /path/to/proxy.db
-<span class="k"># the proxy can keep writing; new calls show on the next click</span></pre>
+<span class="k"># the proxy can keep writing; a notice in the page offers the new calls</span></pre>
     </div>
     <div class="panel">
       <strong style="font-size:14px">Build your own variant</strong>
       <ul class="plain" style="margin-top:8px">
         <li>Have your agents send <code>X-Agent-User</code>, <code>X-Agent-Dept</code> and <code>X-Session-Id</code> to the proxy. Without them, users fall back to the hashed API key, then the agent id.</li>
         <li>Any SQLite file with a <code>calls</code> table of <code>id</code> and <code>ts</code> loads; every other column is used when present (SPEC.md §3).</li>
-        <li>Add a chart metric in <code>console/store.py</code> (series) and <code>web/app.js</code>; the galaxy only needs two endpoints.</li>
+        <li>Add a chart metric in <code>console/store.py</code> (series) and <code>web/views/traffic.js</code>; the galaxy only needs two endpoints.</li>
         <li>Rebuild it in another language with <code>PROMPTS.md</code> → P-REBUILD, then check it with P-VERIFY and the tests.</li>
       </ul>
     </div>

@@ -2,7 +2,25 @@
 
 > Drill down into and replay LLM agent sessions.
 
-<p align="center"><img src="explainers/readme-flow.svg" alt="Animated diagram of how llm-session-console works" width="100%"></p>
+<p align="center"><img src="explainers/tour.webp" alt="A real drill-down in the console: from four weeks of traffic to one day, one session, its replay, and the blocked message, ending on the comparison of two weeks" width="100%"></p>
+
+An LLM proxy that logs your agents writes one row per HTTP call, and every row repeats the whole
+conversation so far. The log is complete and unreadable. This console opens it **read-only** and
+answers what people actually ask: who uses the LLM, for what, how much, when, and what did the
+firewall catch.
+
+**All traffic → one day → one user → one session → one call → the words the firewall matched.**
+
+## Try it: one minute, no API key, nothing to install
+```bash
+git clone https://github.com/claudiucalomfirescu/llm-session-console
+cd llm-session-console
+python3 -m console              # Python 3.10+, standard library only
+# open http://127.0.0.1:8095/
+```
+Five recorded logs are included, up to 4,409 real LLM calls by the AI employees of a
+[simulated car dealership](https://github.com/claudiucalomfirescu/vxc-motors-sim).
+[demo/DEMO.md](demo/DEMO.md) walks through them in ten steps.
 
 > [!IMPORTANT]
 > **This repo publishes the blueprint, not just the code.** Most projects share only their code.
@@ -13,60 +31,35 @@
 > or another) and prove the result with the same tests and recorded demo data.
 > [How to rebuild it ↓](#rebuild-it-from-the-blueprint)
 
-## The problem it solves
-
-A logging LLM proxy writes every agent conversation to a SQLite file. That file is complete but
-unreadable: each row is one HTTP call carrying the *whole* conversation so far, thousands of rows a
-day, JSON inside JSON. The questions people actually ask (who uses the LLM, how much, when, for what,
-and what did the firewall catch) need a SQL session and a lot of patience, and nothing lets you move
-between the big picture and the single message that matters.
-
-llm-session-console opens that log read-only and takes you from all traffic to one user, one day,
-one session read as a conversation, one call and the firewall finding on it, in a few clicks.
-
-**Animated explainer:** [explainers/index.html](explainers/index.html) · [published](https://claude.ai/artifact/PezDkCy9QLtZon76eJiGnT)
-
-## What it is
-Your LLM proxy (e.g. [llm-proxy-log](https://github.com/claudiucalomfirescu/llm-proxy-log/blob/main/) or [llm-proxy-firewall](https://github.com/claudiucalomfirescu/llm-proxy-firewall/blob/main/))
-writes every agent conversation into a SQLite file. This console opens it **read-only** and takes you
-from the big picture to a single message in a few clicks:
-
-**all traffic → one day → one user → one session → one LLM call → the firewall finding on it.**
+## What you can do with it
 
 | | |
 |---|---|
-| **A day at a glance.** One row per user, one bar per session, red and amber where the firewall flagged it. Click a bar to open the session. <br><br><img src="explainers/img/day-timeline.png" alt="Day timeline: users as rows, sessions as bars coloured by firewall level"> | **A session, readable.** A strip of its LLM calls (width = latency, gaps = the agent running tools), then each tool call as one card: arguments, and the result the agent sent back. <br><br><img src="explainers/img/tool-cards.png" alt="Session view with tool call cards and their results"> |
-| **Why the firewall stepped in.** The words it matched are highlighted inside the message, the proxy's reply *as the LLM* is marked, and every finding says which side it was found on. <br><br><img src="explainers/img/blocked-call.png" alt="A blocked call with the matched words highlighted"> | **Replay.** Play any session back message by message with a playhead on the strip; space, ← → and a scrubber; share it as a `&replay=1` link. <br><br><img src="explainers/img/replay.png" alt="A session being replayed with the toolbar at the bottom"> |
+| **See a day at a glance.** One row per user, one bar per session, red and amber where the firewall flagged it. Click a bar to open the session. <br><br><img src="explainers/img/day-timeline.png" alt="Day timeline: users as rows, sessions as bars coloured by firewall level"> | **Read a session as a conversation.** Each tool call is one card with its arguments and the result the agent sent back. The LLM's reasoning is there when the log has it. <br><br><img src="explainers/img/tool-cards.png" alt="Session view with tool call cards and their results"> |
+| **See why the firewall stepped in.** The matched words are highlighted inside the message, and the reply the proxy gave in the LLM's place is marked. <br><br><img src="explainers/img/blocked-call.png" alt="A blocked call with the matched words highlighted"> | **Replay it.** Play any session message by message. Space, ← → and a scrubber control it, and a `&replay=1` link shares it. <br><br><img src="explainers/img/replay.png" alt="A session being replayed with the toolbar at the bottom"> |
+| **Compare two periods or two users.** This week against last, or one agent against everyone: totals, day by day, and which users, tools and topics moved most. <br><br><img src="explainers/img/compare.png" alt="Two weeks compared: a table of totals with the change, and two lines day by day"> | **Fly through it.** The same hierarchy in 3D: users are stars, sessions are planets, calls are moons. Click to drill in. <br><br><img src="explainers/img/galaxy.png" alt="The galaxy view: stars for users with their sessions in orbit"> |
 
-Per user and globally you also get calls, sessions, tokens and active users by day or week, a weekday ×
-hour heatmap, the tools the LLM called and, when the log comes from the firewall proxy, every info,
-warning and block with a topic × level matrix. A Three.js **galaxy** shows the same hierarchy in 3D:
-users are stars, sessions are planets, calls are moons; click to drill.
+- **Search messages** (press `/`): each hit is the call where the words first appeared, not every later call that repeats them.
+- **Export** a session as one self-contained HTML page to send to someone, or any table as CSV.
+- **Filter** by user, date range and firewall level. Every view is a link you can share.
+- **Leave it open** while the proxy writes: a "new calls" notice appears, and one click loads them.
 
-**Video (75 s):** [explainers/console-explainer.mp4](explainers/console-explainer.mp4)
-
-## 60-second quickstart (no API key, no install)
-```bash
-git clone <url> llm-session-console && cd llm-session-console
-python3 -m console              # Python 3.10+, standard library only
-# open http://127.0.0.1:8095/
-```
-It serves five bundled logs (picker top right): four weeks of the VXC Motors dealership (12 employee
-agents + customers, real recorded LLM traffic, firewall on), one full VXC day re-recorded on
-13 Nov 2026 by [vxc-motors-sim](https://github.com/claudiucalomfirescu/vxc-motors-sim) (552 real calls,
-7 blocked sessions: the best one for the day timeline and replay), the first recorded VXC day in the
-old log format, and the Brightleaf demo team's week from llm-proxy-log (no firewall) and from
-llm-proxy-firewall (with firewall). See [demo/DEMO.md](demo/DEMO.md) for
-a ten-step walkthrough.
+More to look at: a [video tour](explainers/console-explainer.mp4) (80 s, no sound) and an animated explainer of how
+it works ([published](https://claude.ai/artifact/PezDkCy9QLtZon76eJiGnT), [source](explainers/index.html)).
 
 ## Use it on your own log
 ```bash
-python3 -m console --db /path/to/proxy.db                 # any K-log-schema@1 or @2 log, or older ones
+python3 -m console --db /path/to/proxy.db                 # a log from either proxy below
 python3 -m console --db a.db --db b.db --port 8100        # several logs, switch in the UI
 ```
-The proxy can keep writing: new calls show up on the next click. The console never writes to the
-log. To identify users, have your agents send `X-Agent-User` (and optionally `X-Agent-Dept`,
-`X-Session-Id`) to the proxy; without it the console falls back to the hashed API key, then the agent id.
+It reads the logs of [llm-proxy-log](https://github.com/claudiucalomfirescu/llm-proxy-log) and
+[llm-proxy-firewall](https://github.com/claudiucalomfirescu/llm-proxy-firewall), and any SQLite file with a
+similar `calls` table ([the format](blueprint/SPEC.md)). The firewall views appear only if the log has firewall data.
+
+To see names instead of hashed API keys, have your agents send `X-Agent-User` to the proxy, and optionally
+`X-Agent-Dept` and `X-Session-Id`.
+
+The console has no login and listens on your machine only. Logs hold full conversations, so keep it that way.
 
 ## How it works
 ```mermaid
@@ -75,14 +68,14 @@ flowchart LR
   P -- appends --> L[(proxy.db<br/>calls · signals · admin_actions)]
   L -- read-only --> S[console server<br/>in-memory index] -- JSON API --> UI[drill-down UI<br/>+ galaxy 3D]
 ```
-- Opens the log with SQLite `mode=ro` in autocommit, so the proxy is never blocked.
-- Indexes the light columns of every call in memory (user, day, tokens, firewall level); charts never
-  parse the big JSON.
-- Rebuilds each session as a conversation: each call contributes only the messages it added, and
-  each tool result is put back under the tool call that asked for it (matched by `tool_call_id`).
-- Shows the firewall layer only if the log has a `signals` table.
-- Plain SVG charts, vendored Three.js, no CDN: works offline.
-Details: [ARCHITECTURE.md](blueprint/ARCHITECTURE.md).
+- **Never blocks the proxy.** The log is opened with SQLite `mode=ro`, outside any transaction.
+- **Fast on big logs.** The small columns of every call are indexed in memory, so charts never parse the big JSON.
+- **Conversations, not requests.** Each call contributes only the messages it added, and each tool result goes
+  back under the tool call that asked for it.
+- **Works offline.** Plain JavaScript modules and SVG, Three.js included, no build step, no CDN.
+
+Every number in the UI comes from a JSON API you can call yourself; tables also come as CSV with `&format=csv`. See
+[ARCHITECTURE.md](blueprint/ARCHITECTURE.md).
 
 ## Rebuild it from the blueprint
 
@@ -104,19 +97,19 @@ like this one. The method behind it is [Prax Systems](https://github.com/claudiu
 
 ## Tests
 ```bash
-python3 -m unittest discover -s tests -t .      # offline, ~2 s
-python3 tools/prax_check.py . --level silver     # Prax Systems compliance
+python3 -m unittest discover -s tests -t .      # offline, a few seconds
+python3 tools/prax_check.py . --level silver    # Prax Systems compliance
 ```
 
 ## Layout
 ```
 blueprint/    GOAL · SPEC · ARCHITECTURE · PROMPTS · DECISIONS · ROADMAP (rebuild from these)
-console/      store.py (read-only log + aggregates) · transcript.py (sessions as conversations) · server.py
-web/          index.html · app.js (drill-down, session, replay) · charts.js (SVG: bars, heatmap, day timeline, waterfall) · galaxy.js (Three.js) · vendor/
+console/      index.py (read-only log, in-memory index) · store.py (queries) · transcript.py (conversations) · server.py
+web/          app.js (router, header) · views/ (one file per screen) · charts.js (SVG) · galaxy.js · export.js · vendor/
 demo/         data/*.db.xz (recorded logs) · DEMO.md · live_replay.py
-tools/        make_samples.py (builds demo/data) · prax_check.py
-explainers/   index.html (animated, self-contained) · img/ (screenshots) · console-explainer.mp4 · video/ (Remotion source)
 tests/        fixtures.py (logs in every schema) · test_store.py · test_server.py
+explainers/   index.html (animated) · tour.webp · img/ · console-explainer.mp4 · video/ (Remotion source)
+tools/        make_samples.py (builds demo/data) · capture.js (retakes every picture here) · prax_check.py
 ```
 
 Licence: Apache 2.0. Three.js: MIT (web/vendor/THREE-LICENSE).

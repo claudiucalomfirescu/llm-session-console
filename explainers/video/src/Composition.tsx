@@ -44,6 +44,7 @@ const SCENES = [
   { id: "session", d: 10 },
   { id: "blocked", d: 10 },
   { id: "replay", d: 12 },
+  { id: "compare", d: 7 },
   { id: "galaxy", d: 6 },
   { id: "outro", d: 7 },
 ] as const;
@@ -90,7 +91,7 @@ const Title: React.FC = () => {
   const { fps } = useVideoConfig();
   const pop = spring({ frame: f, fps, config: { damping: 14 } });
   const sub = interpolate(f, [18, 34], [0, 1], clamp);
-  const pills = ["day timeline", "tool cards", "firewall verdicts", "replay", "galaxy 3D"];
+  const pills = ["day timeline", "tool cards", "firewall verdicts", "replay", "compare", "galaxy 3D"];
   return (
     <AbsoluteFill style={{ alignItems: "center", justifyContent: "center", gap: 30 }}>
       <svg width={120} height={120} viewBox="0 0 24 24" style={{ transform: `scale(${pop})` }}>
@@ -208,6 +209,8 @@ const Explainer: React.FC = () => {
       case "blocked": body = <ScreenScene src="blocked.png" d={s.d} kicker="the verdict" from={[1, 0, 0]} to={[1.12, 70, -50]}
         text="The words the firewall matched, highlighted in the message. The proxy answered as the LLM." />; break;
       case "replay": body = <Replay />; break;
+      case "compare": body = <ScreenScene src="compare.png" d={s.d} kicker="what changed" from={[1, 0, 0]} to={[1.06, 0, -20]}
+        text="Two weeks, or two agents, side by side: totals, day by day, and who moved most." />; break;
       case "galaxy": body = <ScreenScene src="galaxy.png" d={s.d} kicker="the whole company" from={[1, 0, 0]} to={[1.15, 0, 20]}
         text="Or see it in 3D: agents are stars, sessions planets, calls moons." />; break;
       default: body = <Outro />;
