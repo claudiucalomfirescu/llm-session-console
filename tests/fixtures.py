@@ -105,11 +105,11 @@ def build(folder, kind):
     return path
 
 
-def add_call(path, cid, ts, user, session):
+def add_call(path, cid, ts, user, session, message=U1):
     """Append one call the way the proxy would while the console is running (live mode)."""
     db = sqlite3.connect(path)
     cols = {r[1] for r in db.execute("PRAGMA table_info(calls)")}
-    row = {"id": cid, "ts": ts, "agent": user, "session": session, "status": 200, "request": req(U1), "response": resp("ok"),
+    row = {"id": cid, "ts": ts, "agent": user, "session": session, "status": 200, "request": req(message), "response": resp("ok"),
            "usage": json.dumps({"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10}), "finish_reason": "stop"}
     if "user" in cols:
         row["user"] = user

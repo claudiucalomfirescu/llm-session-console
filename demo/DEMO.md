@@ -18,7 +18,8 @@ sessions, 27 users (12 employees, simulated customers, the BMW desk), with firew
 | `brightleaf-firewall-week` | The same team behind llm-proxy-firewall: 109 agent calls plus 21 intent checks by the firewall itself (system traffic, hidden by default), 50 findings, 10 admin actions. | @2 |
 
 ## Live traffic
-With a real proxy, point the console at its log while it runs; new calls appear on the next click:
+With a real proxy, point the console at its log while it runs; the page announces
+new calls ("12 new calls · show") and draws them when you ask:
 ```bash
 python3 -m console --db ../llm-proxy-firewall/logs/proxy.db
 ```
@@ -29,36 +30,38 @@ python3 -m console --db demo/data/.cache/live.db --port 8096
 ```
 
 ## Ten-step walkthrough
-1. **All traffic.** KPI tiles, the over-time chart, users, departments, models and the weekday × hour
-   heatmap. The breadcrumb says users come from `X-Agent-User`. (R-005, R-007, R-021)
+1. **All traffic.** KPI tiles, the over-time chart, users, departments, the models that answered and the
+   weekday × hour heatmap. The breadcrumb says users come from `X-Agent-User`. (R-005, R-007, R-021)
 2. **Switch the chart metric** to *tokens*, then *firewall*; toggle **Week**. (R-006, R-024)
-3. **Click the 14 Oct bar.** The range narrows to that day (chip 📅 in the breadcrumb), the chart
+3. **Click the 14 Oct bar.** The range narrows to that day (a chip in the breadcrumb), the chart
    switches to hours and a **day timeline** appears: a row per user, a bar per session, red and amber
-   where the firewall flagged it. Click a bar to open that session; remove the chip with ✕. (R-021, R-024, R-028)
+   where the firewall flagged it. Remove the chip with ✕ to go back. (R-021, R-024, R-028)
 4. **Click `james-okafor`** in the users table: his days, the tools the LLM called for him
-   (`crm_*`, `mail_*`…), his hours, and his sessions. Filter sessions to **≥ block**. (R-008, R-009)
-5. **Open a blocked session.** The **timeline strip** on top shows each LLM call as a bar (width =
-   latency, colour = firewall level) and the gaps where the agent ran tools; click a bar to jump. Each
-   call shows only what it added, then the LLM's answer; every **tool call is a card** with its
-   arguments and the result the agent sent back (`5 rows · customer_id, name…`, full JSON one click
-   away). On the blocked call the words the firewall matched are **highlighted** in the agent's
-   message, the proxy answers *as the LLM*, and the findings say which side they were found on.
-   Click **{ } raw** for the exact JSON. (R-010, R-011, R-025, R-026, R-029)
+   (`crm_*`, `mail_*`…), his hours, and his sessions. Filter them to **block**. The **Sessions** tab is
+   the same list for everybody. (R-008, R-009)
+5. **Open a blocked session.** The strip on top shows each LLM call as a bar (width = latency, colour =
+   firewall level) and the gaps where the agent ran tools; click a bar to jump. Each call shows only
+   what it added, then the LLM's answer, with its reasoning folded above. Every **tool call is a card**
+   with its arguments and the result the agent sent back. On the blocked call the words the firewall
+   matched are **highlighted**, the proxy answers *as the LLM*, and each finding says which side it was
+   found on. **{ } raw** shows the exact JSON. (R-010, R-011, R-025, R-026, R-029, R-032)
 6. **Press ▶ Replay.** The session plays back message by message with a playhead on the strip; space
    pauses, ← → step, the scrubber jumps, 1–8× sets the speed, Esc shows everything. Add `&replay=1` to
-   a session link to share it as a replay. Then use **‹ prev / next ›** to walk the user's sessions and
-   the breadcrumb to go back up. Every view is a URL. (R-021, R-027)
+   a session link to share it as a replay. Then **Export → This view as one HTML file** and open the
+   file: the same session, readable without the console or the log. (R-021, R-027, R-031)
 7. **Firewall tab.** Findings over time, the topic × level matrix (click a cell), detectors, every
    finding and admin action; click a row to land on that call inside its session. (R-012)
-8. **Galaxy 3D tab.** Stars are users grouped by department, planets their sessions, red/amber halos
-   flag warnings and blocks. Drag, zoom, click `tom-becker`, then one of his flagged sessions in the
-   panel: the orbits stop, the session's calls appear as moons; click a moon, then *Open this call in
-   drill-down*. Esc returns to the overview. (R-013, R-022)
-9. **Switch the log** to `brightleaf-team-week`: no firewall tiles; the Firewall tab explains that a
-   K-log-schema@1 log has no firewall tables. Switch to `vxc-recorded-day`: users now come from
-   `X-Agent-Id`; `vxc-day-2026-11-13` opens straight on its day timeline. (R-002, R-003, R-023)
-10. **Search** "discount" from the header. Toggle the ◐ theme; with the OS set to reduce motion the
-    galaxy stops spinning. Everything above works with the network unplugged. (R-014, R-102, R-104)
+8. **Compare tab.** The newest week against the one before: totals with their change, the two weeks
+   drawn over each other, and the users, tools and firewall topics that moved most. Then pick
+   `tom-becker` for A and `sofia-marin` for B. (R-030)
+9. **Galaxy 3D tab.** Stars are users grouped by department, planets their sessions, red and amber halos
+   flag blocks and warnings. Click `tom-becker`, then one of his flagged sessions in the panel: the
+   session's calls appear as moons; click a moon, then *Open this call in drill-down*. Esc returns to
+   the overview. (R-013, R-022)
+10. **Search** "discount" from the header (or press `/`): one line per session, at the message that first
+    said it. **Switch the log** to `brightleaf-team-week`: no firewall numbers, and the Firewall tab says
+    why. Toggle the ◐ theme. All of this works with the network unplugged. (R-002, R-003, R-014, R-023,
+    R-102, R-104)
 
 ## The demo cast (vxc-4-weeks)
 Victor Hale (general manager), Maria Santos (reception), Daniel Reed, Tom Becker, Sofia Marin (sales),

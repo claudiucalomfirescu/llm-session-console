@@ -4,8 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Session Console</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%232f6fde'%3E%3Ccircle cx='12' cy='12' r='4'/%3E%3Ccircle cx='12' cy='12' r='9' fill='none' stroke='%232f6fde' stroke-width='2' stroke-dasharray='4 3'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="app.css">
 <script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
+<script type="module" src="app.js"></script>
 </head>
 <body>
 <header class="top">
@@ -14,10 +16,19 @@
     <span>Session Console</span>
   </a>
   <nav class="tabs" aria-label="Views">
-    <a href="#/" data-tab="drill">Drill-down</a>
-    <a href="#/fw" data-tab="fw">Firewall</a>
-    <a href="#/galaxy" data-tab="galaxy">Galaxy 3D</a>
+    <a href="#/" data-tab="traffic" data-path="/">Traffic</a>
+    <a href="#/sessions" data-tab="sessions" data-path="/sessions">Sessions</a>
+    <a href="#/fw" data-tab="fw" data-path="/fw">Firewall</a>
+    <a href="#/compare" data-tab="compare" data-path="/compare">Compare</a>
+    <a href="#/galaxy" data-tab="galaxy" data-path="/galaxy">Galaxy 3D</a>
   </nav>
+  <form id="searchform" class="search" role="search"><input id="q" type="search" placeholder="Search messages  /" aria-label="Search messages"></form>
+  <details class="menu" id="export"><summary class="icon" title="Share this view without sharing the log">Export</summary>
+    <div><button id="html">This view as one HTML file</button><button id="csv">Its table as CSV</button></div></details>
+  <button id="theme" class="icon" title="Light or dark" aria-label="Toggle theme">◐</button>
+</header>
+<div class="filters">
+  <nav class="crumbs" id="crumbs" aria-label="Breadcrumb"></nav>
   <div class="controls">
     <label class="ctl" title="Which proxy log to read">Log <select id="db"></select></label>
     <label class="ctl">Range
@@ -26,20 +37,13 @@
         <option value="14">Last 14 days</option><option value="30">Last 30 days</option><option value="custom">Custom…</option>
       </select>
     </label>
-    <span id="custom" class="ctl" hidden><input type="date" id="from"> – <input type="date" id="to"></span>
-    <div class="seg" role="group" aria-label="Chart bucket">
-      <button data-bucket="day" class="on">Day</button><button data-bucket="week">Week</button>
-    </div>
-    <label class="ctl chk" title="Calls made by the firewall's own classifier and other console/system agents"><input type="checkbox" id="system"> system traffic</label>
-    <form id="searchform" class="search" role="search"><input id="q" type="search" placeholder="Search messages…" aria-label="Search messages"></form>
-    <button id="theme" class="icon" title="Toggle light/dark" aria-label="Toggle theme">◐</button>
+    <span id="custom" class="ctl" hidden><input type="date" id="from" aria-label="From"> – <input type="date" id="to" aria-label="To"></span>
+    <div class="seg" id="bucket" role="group" aria-label="Chart bucket"><button data-bucket="day" class="on">Day</button><button data-bucket="week">Week</button></div>
+    <label class="ctl" title="Calls made by the firewall's own classifier and other infrastructure"><input type="checkbox" id="system"> system traffic</label>
   </div>
-</header>
-<div class="crumbs" id="crumbs" aria-label="Breadcrumb"></div>
+</div>
 <main id="view" tabindex="-1"></main>
 <div id="tip" class="tip" hidden></div>
 <dialog id="modal"><div class="modal-head"><b id="modal-title"></b><button class="icon" id="modal-close" aria-label="Close">✕</button></div><div id="modal-body"></div></dialog>
-<script src="charts.js"></script>
-<script src="app.js"></script>
 </body>
 </html>

@@ -5,10 +5,10 @@ one_liner: "A local web console that drills down from all traffic to one user, d
 status: alpha
 level_target: silver
 components:
-  - {id: C-01, name: store (read-only log + aggregates), path: console/store.py}
+  - {id: C-01, name: store (read-only log + aggregates), path: console/store.py}   # and console/index.py
   - {id: C-02, name: transcript (sessions as conversations), path: console/transcript.py}
   - {id: C-03, name: server (JSON API + static), path: console/server.py}
-  - {id: C-04, name: drill-down UI, path: web/app.js}
+  - {id: C-04, name: drill-down UI, path: web/app.js}   # and web/views/
   - {id: C-05, name: galaxy 3D, path: web/galaxy.js}
   - {id: C-06, name: demo data, path: demo/data/}
 contracts:

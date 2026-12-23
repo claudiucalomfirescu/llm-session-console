@@ -8,6 +8,12 @@
    calls, a moon to read that message. Every panel links back into the 2D drill-down. */
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/OrbitControls.js";
+import { fmt } from "./charts.js";
+import { esc } from "./state.js";
+import { dateTime, deptColor, worst } from "./ui.js";
+
+const LEVEL_COLORS = { info: "#5aa2f0", warning: "#f0aa2c", block: "#f06262" };   // the scene is always dark
+const levelColor = (level) => LEVEL_COLORS[level] || "#8b95a3";
 
 let state = null;
 
@@ -84,7 +90,7 @@ export function mount(container, data, h) {
       const r = R * (0.85 + 0.3 * ((idx % 3) / 2));
       const y = ((idx % 5) - 2) * 14;
       const size = 4 + 14 * Math.sqrt(u.calls / maxCalls);
-      const color = new THREE.Color(h.deptColor(u.dept));
+      const color = new THREE.Color(deptColor(u.dept));
       const star = new THREE.Mesh(new THREE.SphereGeometry(size, 24, 16), new THREE.MeshBasicMaterial({ color }));
       star.position.set(Math.cos(a) * r, y, Math.sin(a) * r);
       star.userData = { kind: "user", u, size };
@@ -109,7 +115,7 @@ export function mount(container, data, h) {
         const ang = (i / Math.max(ss.length, 1)) * Math.PI * 2 * (1 + Math.floor(i / 24));
         const ps = 1 + 3.2 * Math.sqrt((s.tokens || 0) / maxTok);
         const planet = new THREE.Mesh(new THREE.SphereGeometry(ps, 12, 8),
-          new THREE.MeshStandardMaterial({ color: h.levelColor(s.max_level), emissive: h.levelColor(s.max_level), emissiveIntensity: s.max_level ? 0.8 : 0.15, roughness: 0.6 }));
+          new THREE.MeshStandardMaterial({ color: levelColor(s.max_level), emissive: levelColor(s.max_level), emissiveIntensity: s.max_level ? 0.8 : 0.15, roughness: 0.6 }));
         planet.position.set(Math.cos(ang) * ring, 0, Math.sin(ang) * ring);
         planet.userData = { kind: "session", s, u };
         orbit.add(planet);
@@ -119,7 +125,7 @@ export function mount(container, data, h) {
     });
     // department label on the outer rim
     const mid = (a0 + (idx / total) * Math.PI * 2) / 2;
-    const dl = label(dept, h.deptColor(dept));
+    const dl = label(dept, deptColor(dept));
     dl.scale.set(150, 28, 1);
     dl.position.set(Math.cos(mid) * (R * 1.45), 40, Math.sin(mid) * (R * 1.45));
     scene.add(dl);
@@ -178,27 +184,27 @@ export function mount(container, data, h) {
     const wp = new THREE.Vector3(); planet.getWorldPosition(wp);
     flyTo(wp, 48);
     panel.hidden = false;
-    panel.innerHTML = `<h3>${h.esc(s.title || "Session " + s.session.slice(0, 12))}</h3><div class="muted">${h.esc(u.user)} · ${h.dt(s.started)} · ${s.calls} calls · ${h.fmt(s.tokens)} tokens</div><div class="muted">loading calls…</div>`;
+    panel.innerHTML = `<h3>${esc(s.title || "Session " + s.session.slice(0, 12))}</h3><div class="muted">${esc(u.user)} · ${dateTime(s.started)} · ${s.calls} calls · ${fmt(s.tokens)} tokens</div><div class="muted">loading calls…</div>`;
     const d = await h.loadSession(s.session);
     clearMoons();
     moons = new THREE.Group();
     planet.add(moons);
     d.steps.forEach((st, i) => {
-      const lv = st.firewall_level || st.signals.reduce((m, x) => (["info", "warning", "block"].indexOf(x.level) > ["info", "warning", "block"].indexOf(m) ? x.level : m), null);
+      const lv = worst([st.firewall_level, ...st.signals.map((x) => x.level)]);
       const a = (i / d.steps.length) * Math.PI * 2, r = 8 + (i % 2) * 2;
       const moon = new THREE.Mesh(new THREE.SphereGeometry(1.1 + (st.output && st.output.tool_calls ? 0.4 : 0), 12, 8),
-        new THREE.MeshBasicMaterial({ color: lv ? h.levelColor(lv) : 0xdfe6ee }));
+        new THREE.MeshBasicMaterial({ color: lv ? levelColor(lv) : 0xdfe6ee }));
       moon.position.set(Math.cos(a) * r, Math.sin(i * 0.9) * 2, Math.sin(a) * r);
       moon.userData = { kind: "call", st, i, s };
       moons.add(moon);
       pickables.push(moon);
     });
-    panel.innerHTML = `<h3>${h.esc(d.labels.title || s.title || "Session")}</h3>
-      <div class="muted">${h.esc(u.user)} · ${h.dt(d.started)} · ${d.steps.length} calls · ${h.fmt(d.totals.tokens)} tokens</div>
+    panel.innerHTML = `<h3>${esc(d.labels.title || s.title || "Session")}</h3>
+      <div class="muted">${esc(u.user)} · ${dateTime(d.started)} · ${d.steps.length} calls · ${fmt(d.totals.tokens)} tokens</div>
       <p><a href="#" data-open>Open in drill-down →</a></p>
       ${d.steps.map((st, i) => `<div class="gstep" data-i="${i}"><b>#${i + 1}</b> ${(st.ts || "").slice(11, 16)}
         ${st.signals.map((x) => `<span class="badge ${x.level}">${x.level}</span>`).join(" ")}
-        <div class="muted">${h.esc(summary(st))}</div></div>`).join("")}`;
+        <div class="muted">${esc(summary(st))}</div></div>`).join("")}`;
     panel.querySelector("[data-open]").addEventListener("click", (e) => { e.preventDefault(); h.openSession(s.session); });
     panel.querySelectorAll(".gstep").forEach((el) => el.addEventListener("click", () => h.openSession(s.session, d.steps[+el.dataset.i].call_id)));
   }
@@ -219,9 +225,9 @@ export function mount(container, data, h) {
     panel.hidden = false;
     const ss = (sessionsBy[u.user] || []);
     const flagged = ss.filter((s) => s.max_level === "warning" || s.max_level === "block");
-    panel.innerHTML = `<h3>${h.esc(u.user)}</h3><div class="muted">${h.esc(u.dept)} · ${h.fmt(u.calls)} calls · ${u.sessions} sessions · ${h.fmt(u.tokens)} tokens</div>
-      <p><a href="#" data-open>Open ${h.esc(u.user)} in drill-down →</a></p>
-      ${flagged.length ? `<b>Flagged sessions</b>${flagged.slice(0, 12).map((s) => `<div class="gstep" data-s="${h.esc(s.session)}"><span class="badge ${s.max_level}">${s.max_level}</span> ${h.dt(s.started)}<div class="muted">${h.esc((s.title || "").slice(0, 90))}</div></div>`).join("")}` : '<div class="muted">No warnings or blocks.</div>'}
+    panel.innerHTML = `<h3>${esc(u.user)}</h3><div class="muted">${esc(u.dept)} · ${fmt(u.calls)} calls · ${u.sessions} sessions · ${fmt(u.tokens)} tokens</div>
+      <p><a href="#" data-open>Open ${esc(u.user)} in drill-down →</a></p>
+      ${flagged.length ? `<b>Flagged sessions</b>${flagged.slice(0, 12).map((s) => `<div class="gstep" data-s="${esc(s.session)}"><span class="badge ${s.max_level}">${s.max_level}</span> ${dateTime(s.started)}<div class="muted">${esc((s.title || "").slice(0, 90))}</div></div>`).join("")}` : '<div class="muted">No warnings or blocks.</div>'}
       <p class="muted">Click a planet to see its calls.</p>`;
     panel.querySelector("[data-open]").addEventListener("click", (e) => { e.preventDefault(); h.openUser(u.user); });
     panel.querySelectorAll("[data-s]").forEach((el) => el.addEventListener("click", () => {
@@ -246,9 +252,9 @@ export function mount(container, data, h) {
     renderer.domElement.style.cursor = o ? "pointer" : "grab";
     if (!o) { tip.hidden = true; return; }
     const d = o.userData;
-    tip.innerHTML = d.kind === "user" ? `<b>${h.esc(d.u.user)}</b>${h.esc(d.u.dept)} · ${h.fmt(d.u.calls)} calls · ${d.u.sessions} sessions`
-      : d.kind === "session" ? `<b>${h.esc((d.s.title || d.s.session).slice(0, 70))}</b>${h.esc(d.u.user)} · ${h.dt(d.s.started)} · ${d.s.calls} calls${d.s.max_level ? " · " + d.s.max_level : ""}`
-      : `<b>Call #${d.i + 1}</b>${h.esc(summary(d.st))}`;
+    tip.innerHTML = d.kind === "user" ? `<b>${esc(d.u.user)}</b>${esc(d.u.dept)} · ${fmt(d.u.calls)} calls · ${d.u.sessions} sessions`
+      : d.kind === "session" ? `<b>${esc((d.s.title || d.s.session).slice(0, 70))}</b>${esc(d.u.user)} · ${dateTime(d.s.started)} · ${d.s.calls} calls${d.s.max_level ? " · " + d.s.max_level : ""}`
+      : `<b>Call #${d.i + 1}</b>${esc(summary(d.st))}`;
     tip.hidden = false;
     tip.style.left = ev.clientX + 14 + "px"; tip.style.top = ev.clientY + 14 + "px";
   });
@@ -264,10 +270,10 @@ export function mount(container, data, h) {
     else if (d.kind === "call") {
       const st = d.st, out = st.output || {};
       panel.hidden = false;
-      panel.innerHTML = `<h3>Call #${d.i + 1}</h3><div class="muted">${h.dt(st.ts)} · ${h.fmt(st.total_tokens)} tokens</div>
-        ${st.input.map((m) => `<p><b>${h.esc(m.role)}</b><br>${h.esc((m.content || "").slice(0, 600))}</p>`).join("")}
-        <p><b>LLM</b><br>${h.esc((out.content || "").slice(0, 600))}${(out.tool_calls || []).map((t) => `<br>🔧 ${h.esc((t.function || {}).name)}`).join("")}</p>
-        ${st.signals.map((x) => `<p><span class="badge ${x.level}">${x.level}</span> ${h.esc(x.topic)} <span class="muted">${h.esc(x.rationale || x.matched || "")}</span></p>`).join("")}
+      panel.innerHTML = `<h3>Call #${d.i + 1}</h3><div class="muted">${dateTime(st.ts)} · ${fmt(st.total_tokens)} tokens</div>
+        ${st.input.map((m) => `<p><b>${esc(m.role)}</b><br>${esc((m.content || "").slice(0, 600))}</p>`).join("")}
+        <p><b>LLM</b><br>${esc((out.content || "").slice(0, 600))}${(out.tool_calls || []).map((t) => `<br>🔧 ${esc((t.function || {}).name)}`).join("")}</p>
+        ${st.signals.map((x) => `<p><span class="badge ${x.level}">${x.level}</span> ${esc(x.topic)} <span class="muted">${esc(x.rationale || x.matched || "")}</span></p>`).join("")}
         <p><a href="#" data-open>Open this call in drill-down →</a></p>`;
       panel.querySelector("[data-open]").addEventListener("click", (e) => { e.preventDefault(); h.openSession(d.s.session, st.call_id); });
     }

@@ -1,412 +1,228 @@
-"""Read-only access to one proxy log (SQLite) and every aggregate the console shows.
-
-The log is written by the proxy (llm-proxy-log or llm-proxy-firewall). This module never writes to it:
-it opens the file with `mode=ro` and keeps its own working copy of the light columns in an in-memory
-table called `facts`, one row per call, so charts and tables never parse the big request/response JSON.
-
-    calls          required. Columns are detected, so old logs (no user/dept/key_id) still work.
-    signals        optional (firewall repo only): one row per firewall finding.
-    admin_actions  optional (firewall repo only): automatic blocks and an admin's block/unblock/note.
-
-Who is the "user" of a call (SPEC §3): calls.user (X-Agent-User, or the proxy's own
-"key:<hash>" fallback), else labels.user, else "key:" + key_id, else agent (X-Agent-Id), else "anonymous".
-"""
-import json
-import os
-import sqlite3
-import threading
+"""Every number the console shows, as SQL over the in-memory index of one log (see index.py)."""
 from datetime import datetime, timedelta
 
-from .transcript import build_session, parse_response
+from .index import RESOLVED, LogIndex
+from .transcript import build_session, parse_json
 
 LEVELS = ("info", "warning", "block")
-SYSTEM_AGENTS = tuple(a.strip() for a in os.environ.get("CONSOLE_SYSTEM_AGENTS", "firewall,console-").split(",") if a.strip())
+BUCKETS = {   # bucket name -> (SQL label of a row, step, format of the label); weeks are labelled by their Monday
+    "day": ("day", timedelta(days=1), "%Y-%m-%d"),
+    "week": ("date(day, '-' || ((strftime('%w', day) + 6) % 7) || ' days')", timedelta(days=7), "%Y-%m-%d"),
+    "hour": ("substr(ts, 1, 13) || ':00'", timedelta(hours=1), "%Y-%m-%dT%H:00"),
+}
+SUMS = """COUNT(*) AS calls, COUNT(DISTINCT session) AS sessions, COUNT(DISTINCT user) AS users,
+    COALESCE(SUM(total_tokens), 0) AS tokens, COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+    COALESCE(SUM(completion_tokens), 0) AS completion_tokens, COALESCE(SUM(cost), 0) AS cost,
+    COALESCE(SUM(1 - ok), 0) AS errors, COALESCE(SUM(fw = 'block'), 0) AS blocked"""
 
 
 def level_rank(level):
     return LEVELS.index(level) + 1 if level in LEVELS else 0
 
 
-def _j(text):
-    if not isinstance(text, str):
-        return text
-    try:
-        return json.loads(text)
-    except ValueError:
-        return text
+def worst(levels):
+    return max(levels, key=level_rank, default=None) or None
 
 
 class Filters:
-    """The filter every view shares: a date range, optionally one user, one dept, system traffic on/off."""
+    """The filter every view shares: a date range, one user, one dept, system traffic on or off."""
 
-    def __init__(self, q=None):
-        q = q or {}
-        g = lambda k: (q.get(k) or [None])[0] if isinstance(q.get(k), list) else q.get(k)  # noqa: E731
-        self.since = g("from") or None      # YYYY-MM-DD, inclusive
-        self.until = g("to") or None        # YYYY-MM-DD, inclusive
-        self.user = g("user") or None
-        self.dept = g("dept") or None
-        self.system = (g("system") or "0") in ("1", "true", "yes")
+    def __init__(self, query=None):
+        get = lambda k: (query or {}).get(k) or None  # noqa: E731
+        self.since, self.until = get("from"), get("to")   # YYYY-MM-DD, both inclusive
+        self.user, self.dept = get("user"), get("dept")
+        self.system = get("system") in ("1", "true", "yes")
 
-    def where(self, alias="f"):
-        """SQL WHERE for the facts table (alias f) or for sig / act (which have no dept: matched via the user)."""
-        sql, args = [], []
-        if self.since:
-            sql.append(f"{alias}.day >= ?"); args.append(self.since)
-        if self.until:
-            sql.append(f"{alias}.day <= ?"); args.append(self.until)
-        if self.user:
-            sql.append(f"{alias}.user = ?"); args.append(self.user)
-        if self.dept:
-            sql.append(f"{alias}.dept = ?" if alias == "f" else
-                       f"{alias}.user IN (SELECT DISTINCT user FROM facts WHERE dept = ?)"); args.append(self.dept)
-        if not self.system:
-            sql.append(f"{alias}.is_system = 0")
-        return (" WHERE " + " AND ".join(sql)) if sql else "", args
+    def where(self, *extra):
+        """(SQL WHERE clause, arguments) for facts, sig or act. extra: (condition, value) pairs; None is skipped."""
+        pairs = [("day >= ?", self.since), ("day <= ?", self.until), ("user = ?", self.user),
+                 ("dept = ?", self.dept),
+                 ("is_system <= ?", int(self.system)), *extra]
+        pairs = [(sql, value) for sql, value in pairs if value is not None]
+        return " WHERE " + " AND ".join(sql for sql, _ in pairs), [value for _, value in pairs]
 
 
-class Store:
-    def __init__(self, path):
-        if not os.path.exists(path):
-            raise FileNotFoundError(path)
-        self.path = path
-        self.name = os.path.splitext(os.path.basename(path))[0]
-        self.lock = threading.RLock()
-        # autocommit: never hold a read transaction open, or the proxy could not write while we run
-        self.db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False, isolation_level=None)
-        self.db.row_factory = sqlite3.Row
-        self.tables = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "calls" not in self.tables:
-            raise ValueError(f"{path}: no `calls` table, not a proxy log")
-        self.cols = {r[1] for r in self.db.execute("PRAGMA table_info(calls)")}
-        self.has_firewall = "signals" in self.tables   # @1 logs may carry an always-NULL firewall_level column
-        self.has_signals = "signals" in self.tables
-        self.has_actions = "admin_actions" in self.tables
-        self.last_id = 0
-        self.db.execute("""CREATE TEMP TABLE facts (
-            id INTEGER PRIMARY KEY, ts TEXT, day TEXT, hour INTEGER, dow INTEGER, user TEXT, dept TEXT,
-            agent TEXT, session TEXT, status INTEGER, ok INTEGER, model TEXT, finish TEXT, duration_ms INTEGER,
-            prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER, cost REAL,
-            fw TEXT, fw_rank INTEGER, is_system INTEGER, kind TEXT, tools INTEGER)""")
-        for stmt in ("CREATE INDEX temp.f_user ON facts(user)", "CREATE INDEX temp.f_session ON facts(session)",
-                     "CREATE INDEX temp.f_day ON facts(day)"):
-            self.db.execute(stmt)
-        self.db.execute("CREATE TEMP TABLE sig (id INTEGER PRIMARY KEY, ts TEXT, day TEXT, session TEXT, user TEXT,"
-                        " call_id INTEGER, turn INTEGER, direction TEXT, level TEXT, topic TEXT, detector TEXT, rule TEXT,"
-                        " matched TEXT, rationale TEXT, confidence REAL, excerpt TEXT, ref TEXT, is_system INTEGER)")
-        self.db.execute("CREATE TEMP TABLE act (id INTEGER PRIMARY KEY, ts TEXT, day TEXT, actor TEXT, action TEXT,"
-                        " session TEXT, user TEXT, topic TEXT, reason TEXT, ref TEXT, call_id INTEGER, is_system INTEGER)")
-        self.refresh()
-
-    # --- loading ----------------------------------------------------------------------------------
-    def _c(self, name, fallback="NULL"):
-        return name if name in self.cols else fallback
-
-    def refresh(self):
-        """Pull rows written since the last refresh (the proxy may still be appending: live mode)."""
-        with self.lock:
-            labels = self._c("labels")
-            user_parts = [f"NULLIF({self._c('user')}, '')", f"json_extract({labels}, '$.user')" if labels != "NULL" else "NULL",
-                          "'key:' || key_id" if "key_id" in self.cols else "NULL", f"NULLIF({self._c('agent')}, '')", "'anonymous'"]
-            dept_parts = [f"NULLIF({self._c('dept')}, '')"]
-            if labels != "NULL":
-                dept_parts += [f"json_extract({labels}, '$.dept')", f"json_extract({labels}, '$.department')"]
-            dept_parts.append("'(none)'")
-            usage = (lambda k: f"json_extract(usage, '$.{k}')") if "usage" in self.cols else (lambda k: "NULL")
-            tok = lambda k: f"COALESCE({self._c(k)}, {usage(k)})"  # noqa: E731
-            cost = f"COALESCE({self._c('cost_usd')}, {usage('cost')}, 0)"
-            n_tools = "json_array_length(json_extract(request, '$.tools'))"
-            rows = self.db.execute(f"""
-                SELECT id, ts, COALESCE({', '.join(user_parts)}) AS user, COALESCE({', '.join(dept_parts)}) AS dept,
-                       COALESCE({self._c('agent')}, '') AS agent, {self._c('session')} AS session, {self._c('status')} AS status,
-                       {self._c('model')} AS model, {self._c('finish_reason')} AS finish_reason, {self._c('duration_ms')} AS duration_ms,
-                       {tok('prompt_tokens')} AS pt, {tok('completion_tokens')} AS ct, {tok('total_tokens')} AS tt,
-                       {cost} AS cost, {self._c('firewall_level')} AS fw,
-                       {f"json_extract({labels}, '$.kind')" if labels != "NULL" else "NULL"} AS kind,
-                       {f"CASE WHEN json_valid(request) THEN {n_tools} END" if "request" in self.cols else "NULL"} AS tools,
-                       {self._c('error')} AS error
-                FROM calls WHERE id > ? ORDER BY id""", (self.last_id,)).fetchall()
-            out = []
-            for r in rows:
-                ts = r["ts"] or ""
-                try:
-                    dt = datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")
-                except ValueError:
-                    dt = datetime(1970, 1, 1)
-                user = str(r["user"])
-                agent = r["agent"] or ""
-                system = int(any(agent == a or (a.endswith("-") and agent.startswith(a)) for a in SYSTEM_AGENTS)
-                             or any(user == a or (a.endswith("-") and user.startswith(a)) for a in SYSTEM_AGENTS))
-                session = r["session"] or f"{user}@{ts[:10]}"   # no X-Session-Id: one session per user per day
-                ok = int((r["status"] or 0) < 400 and not r["error"])
-                out.append((r["id"], ts, ts[:10], dt.hour, dt.weekday(), user, r["dept"], agent, session, r["status"], ok,
-                            r["model"], r["finish_reason"], r["duration_ms"], r["pt"] or 0, r["ct"] or 0,
-                            r["tt"] or ((r["pt"] or 0) + (r["ct"] or 0)), r["cost"] or 0, r["fw"], level_rank(r["fw"]),
-                            system, r["kind"], r["tools"] or 0))
-            self.db.executemany("INSERT INTO facts VALUES (" + ",".join("?" * 23) + ")", out)
-            if rows:
-                self.last_id = rows[-1]["id"]
-            self._load_firewall()
-            return len(out)
-
-    def _load_firewall(self):
-        """Signals and admin actions are small; reload them whole and give each the call's user."""
-        self.db.execute("DELETE FROM sig")
-        self.db.execute("DELETE FROM act")
-        who = "(SELECT user FROM facts WHERE facts.session = x.session LIMIT 1)"
-        sysq = "(SELECT is_system FROM facts WHERE facts.session = x.session LIMIT 1)"
-        cols = lambda t: {r[1] for r in self.db.execute(f"PRAGMA main.table_info({t})")}  # noqa: E731
-        if self.has_signals:
-            own = "NULLIF(x.user, ''), " if "user" in cols("signals") else ""
-            self.db.execute(f"""INSERT INTO sig SELECT id, ts, substr(ts,1,10), session,
-                COALESCE({own}(SELECT user FROM facts WHERE facts.id = x.call_id), {who}, agent), call_id, turn, direction,
-                level, topic, detector, rule, matched, rationale, confidence, excerpt, ref, COALESCE({sysq}, 0)
-                FROM main.signals x""")
-        if self.has_actions:
-            own = "NULLIF(x.user, ''), " if "user" in cols("admin_actions") else ""
-            self.db.execute(f"""INSERT INTO act SELECT id, ts, substr(ts,1,10), actor, action, session,
-                COALESCE({own}(SELECT user FROM facts WHERE facts.id = x.call_id), {who}, agent), topic, reason, ref, call_id,
-                COALESCE({sysq}, 0) FROM main.admin_actions x""")
-
-    def q(self, sql, args=()):
-        with self.lock:
-            return [dict(r) for r in self.db.execute(sql, args).fetchall()]
-
-    # --- views ------------------------------------------------------------------------------------
+class Store(LogIndex):
+    # --- the log itself ---------------------------------------------------------------------------
     def meta(self):
-        r = self.q("SELECT MIN(day) AS first, MAX(day) AS last, COUNT(*) AS calls, SUM(is_system) AS system_calls,"
-                   " COUNT(DISTINCT user) AS users FROM facts")[0]
-        return {"name": self.name, "path": self.path, "has_firewall": self.has_firewall, "has_signals": self.has_signals,
-                "has_actions": self.has_actions, "identity": self.identity_source(), **r,
-                "depts": [d["dept"] for d in self.q("SELECT DISTINCT dept FROM facts WHERE is_system = 0 ORDER BY dept")]}
+        totals = self.q("SELECT MIN(day) AS first, MAX(day) AS last, COUNT(*) AS calls, COALESCE(SUM(is_system), 0) AS system_calls,"
+                        " COUNT(DISTINCT user) AS users FROM facts")[0]
+        return {"name": self.name, "path": self.path, "has_firewall": self.has_signals, "has_signals": self.has_signals,
+                "has_actions": self.has_actions, "identity": self.identity_source(), **totals,
+                "depts": [r["dept"] for r in self.q("SELECT DISTINCT dept FROM facts WHERE is_system = 0 ORDER BY dept")]}
 
     def identity_source(self):
         """Which header the users in this log came from (shown in the UI so nobody guesses)."""
-        if "user" in self.cols and self.q("SELECT 1 FROM calls WHERE user IS NOT NULL AND user != '' LIMIT 1"):
-            if self.q("SELECT 1 FROM calls WHERE user IS NOT NULL AND user != '' AND user NOT LIKE 'key:%'"
-                      " AND user != 'anonymous' LIMIT 1"):
-                return "X-Agent-User"
-            return "API key"
-        if "labels" in self.cols and self.q("SELECT 1 FROM calls WHERE json_valid(labels)"
-                                            " AND json_extract(labels, '$.user') IS NOT NULL LIMIT 1"):
+        any_call = lambda condition: bool(self.q(f"SELECT 1 FROM main.calls WHERE {condition} LIMIT 1"))  # noqa: E731
+        columns = self.columns["calls"]
+        if "user" in columns and any_call("user != '' AND user != 'anonymous' AND user NOT LIKE 'key:%'"):
+            return "X-Agent-User"
+        if "labels" in columns and any_call("CASE WHEN json_valid(labels) THEN json_extract(labels, '$.user') END IS NOT NULL"):
             return "labels.user"
-        if "key_id" in self.cols and self.q("SELECT 1 FROM calls WHERE key_id IS NOT NULL LIMIT 1"):
+        if self.q("SELECT 1 FROM facts WHERE user LIKE 'key:%' LIMIT 1"):
             return "API key"
         return "X-Agent-Id"
 
-    def _fw_counts(self, f, by=None):
-        """Firewall findings (signals) by level, honouring the filter; with `by`, grouped by that column."""
-        if not self.has_signals:
-            return {} if by is None else []
-        w, a = f.where("s")
-        sel = f"{by} AS k, " if by else ""
-        rows = self.q(f"SELECT {sel}level, COUNT(*) AS n FROM sig s{w} GROUP BY {'k, ' if by else ''}level", a)
-        if by is None:
-            return {r["level"]: r["n"] for r in rows}
-        return rows
-
+    # --- all traffic, or one user's -----------------------------------------------------------------
     def overview(self, f, bucket="day"):
-        w, a = f.where()
-        tot = self.q(f"""SELECT COUNT(*) AS calls, COUNT(DISTINCT session) AS sessions, COUNT(DISTINCT user) AS users,
-                COALESCE(SUM(total_tokens),0) AS tokens, COALESCE(SUM(prompt_tokens),0) AS prompt_tokens,
-                COALESCE(SUM(completion_tokens),0) AS completion_tokens, COALESCE(SUM(cost),0) AS cost,
-                COALESCE(SUM(1-ok),0) AS errors, COUNT(DISTINCT day) AS days, MIN(day) AS first, MAX(day) AS last,
-                CAST(AVG(duration_ms) AS INTEGER) AS avg_ms FROM facts f{w}""", a)[0]
-        tot["firewall"] = self._fw_counts(f)
-        tot["blocked_calls"] = self.q(f"SELECT COUNT(*) AS n FROM facts f{w}{' AND' if w else ' WHERE'} fw = 'block'", a)[0]["n"]
-        return {"totals": tot, "series": self.series(f, bucket), "users": self.users(f),
-                "depts": self.q(f"""SELECT dept, COUNT(*) AS calls, COUNT(DISTINCT user) AS users, COUNT(DISTINCT session) AS sessions,
-                     SUM(total_tokens) AS tokens FROM facts f{w} GROUP BY dept ORDER BY calls DESC""", a),
-                "heatmap": self.heatmap(f), "models": self.q(f"""SELECT COALESCE(model,'?') AS model, COUNT(*) AS calls,
-                     SUM(total_tokens) AS tokens FROM facts f{w} GROUP BY model ORDER BY calls DESC""", a)}
+        where, args = f.where()
+        by = lambda column: self.q(f"SELECT {column}, {SUMS} FROM facts{where} GROUP BY {column} ORDER BY calls DESC", args)  # noqa: E731
+        return {"totals": self.totals(f), "series": self.series(f, bucket), "users": self.users(f), "depts": by("dept"),
+                "models": by("model"), "heatmap": self.heatmap(f)}
 
-    def _bucket_expr(self, bucket):
-        if bucket == "week":   # ISO-ish week, labelled by its Monday
-            return "date(day, '-' || ((CAST(strftime('%w', day) AS INTEGER) + 6) % 7) || ' days')"
-        if bucket == "hour":
-            return "substr(ts, 1, 13) || ':00'"
-        return "day"
+    def totals(self, f):
+        where, args = f.where()
+        t = self.q(f"SELECT {SUMS}, COUNT(DISTINCT day) AS days, MIN(day) AS first, MAX(day) AS last,"
+                   f" CAST(AVG(duration_ms) AS INTEGER) AS avg_ms FROM facts{where}", args)[0]
+        t["blocked_calls"] = t.pop("blocked")
+        times = [r["ms"] for r in self.q(f"SELECT duration_ms AS ms FROM facts{where} AND duration_ms IS NOT NULL ORDER BY 1", args)]
+        t["p50_ms"], t["p95_ms"] = (times[int(q * (len(times) - 1))] if times else None for q in (0.5, 0.95))
+        t["firewall"] = self.findings_by("''", f).get("", {})
+        return t
+
+    def findings_by(self, expression, f):
+        """Firewall findings counted by level, grouped by an SQL expression: {key: {level: n}}."""
+        where, args = f.where()
+        out = {}
+        for r in self.q(f"SELECT {expression} AS key, level, COUNT(*) AS n FROM sig{where} GROUP BY 1, 2", args):
+            out.setdefault(r["key"], {})[r["level"]] = r["n"]
+        return out
 
     def series(self, f, bucket="day"):
-        """Per bucket: calls, sessions, active users, tokens, errors, and firewall findings by level.
-        Empty days inside the range are filled with zeros so the axis is honest."""
-        w, a = f.where()
-        b = self._bucket_expr(bucket)
-        rows = self.q(f"""SELECT {b} AS bucket, COUNT(*) AS calls, COUNT(DISTINCT session) AS sessions,
-                COUNT(DISTINCT user) AS users, SUM(total_tokens) AS tokens, SUM(prompt_tokens) AS prompt_tokens,
-                SUM(completion_tokens) AS completion_tokens, SUM(1-ok) AS errors, SUM(cost) AS cost,
-                SUM(fw='block') AS blocked FROM facts f{w} GROUP BY bucket ORDER BY bucket""", a)
-        by = {r["bucket"]: r for r in rows}
-        for r in rows:
-            r.update({"info": 0, "warning": 0, "block": 0})
-        if self.has_signals:
-            sb = b.replace("day", "s.day") if bucket != "hour" else "substr(s.ts, 1, 13) || ':00'"
-            for r in self._fw_counts(f, by=sb):
-                if r["k"] in by:
-                    by[r["k"]][r["level"]] = r["n"]
-        if rows:
-            step = timedelta(days=7) if bucket == "week" else timedelta(hours=1) if bucket == "hour" else timedelta(days=1)
-            fmt = "%Y-%m-%dT%H:00" if bucket == "hour" else "%Y-%m-%d"
-            d, end = datetime.strptime(rows[0]["bucket"], fmt), datetime.strptime(rows[-1]["bucket"], fmt)
-            filled = []
-            while d <= end:
-                k = d.strftime(fmt)
-                filled.append(by.get(k) or {"bucket": k, "calls": 0, "sessions": 0, "users": 0, "tokens": 0, "prompt_tokens": 0,
-                                            "completion_tokens": 0, "errors": 0, "cost": 0, "blocked": 0,
-                                            "info": 0, "warning": 0, "block": 0})
-                d += step
-            rows = filled
-        return rows
+        """Per bucket: the SUMS plus findings by level. Empty buckets inside the range are zeros, so the axis is honest."""
+        label, step, fmt = BUCKETS.get(bucket, BUCKETS["day"])
+        where, args = f.where()
+        rows = {r["bucket"]: r for r in self.q(f"SELECT {label} AS bucket, {SUMS} FROM facts{where} GROUP BY 1 ORDER BY 1", args)}
+        if not rows:
+            return []
+        findings = self.findings_by(label, f)
+        zero = dict.fromkeys(next(iter(rows.values())), 0)
+        at, end, out = datetime.strptime(min(rows), fmt), datetime.strptime(max(rows), fmt), []
+        while at <= end:
+            key = at.strftime(fmt)
+            out.append({**zero, **rows.get(key, {}), "bucket": key, **dict.fromkeys(LEVELS, 0), **findings.get(key, {})})
+            at += step
+        return out
 
     def heatmap(self, f):
-        """Calls by weekday (0 = Monday) and hour of day: when does this user / team talk to the LLM."""
-        w, a = f.where()
-        return self.q(f"SELECT dow, hour, COUNT(*) AS calls FROM facts f{w} GROUP BY dow, hour", a)
+        """Calls by weekday (0 = Monday) and hour of day."""
+        where, args = f.where()
+        return self.q(f"SELECT dow, hour, COUNT(*) AS calls FROM facts{where} GROUP BY dow, hour", args)
 
     def users(self, f):
-        w, a = f.where()
-        rows = self.q(f"""SELECT user, MAX(dept) AS dept, GROUP_CONCAT(DISTINCT agent) AS agents, COUNT(*) AS calls,
-                COUNT(DISTINCT session) AS sessions, COUNT(DISTINCT day) AS active_days, SUM(total_tokens) AS tokens,
-                SUM(cost) AS cost, SUM(1-ok) AS errors, MIN(ts) AS first_seen, MAX(ts) AS last_seen,
-                MAX(fw_rank) AS fw_rank, SUM(fw='block') AS blocked, MAX(is_system) AS is_system
-                FROM facts f{w} GROUP BY user ORDER BY calls DESC""", a)
-        fw = {}
-        for r in self._fw_counts(f, by="s.user"):
-            fw.setdefault(r["k"], {})[r["level"]] = r["n"]
-        spark = {}
-        for r in self.q(f"SELECT user, day, COUNT(*) AS n FROM facts f{w} GROUP BY user, day", a):
-            spark.setdefault(r["user"], {})[r["day"]] = r["n"]
+        where, args = f.where()
+        rows = self.q(f"""SELECT user, MAX(dept) AS dept, GROUP_CONCAT(DISTINCT agent) AS agents, {SUMS},
+                COUNT(DISTINCT day) AS active_days, MIN(ts) AS first_seen, MAX(ts) AS last_seen,
+                GROUP_CONCAT(DISTINCT fw) AS levels, MAX(is_system) AS is_system
+                FROM facts{where} GROUP BY user ORDER BY calls DESC""", args)
+        findings, by_day = self.findings_by("user", f), {}
+        for r in self.q(f"SELECT user, day, COUNT(*) AS n FROM facts{where} GROUP BY user, day", args):
+            by_day.setdefault(r["user"], {})[r["day"]] = r["n"]
         for r in rows:
-            r["firewall"] = fw.get(r["user"], {})
-            r["max_level"] = LEVELS[r["fw_rank"] - 1] if r["fw_rank"] else (
-                "block" if r["firewall"].get("block") else "warning" if r["firewall"].get("warning")
-                else "info" if r["firewall"].get("info") else None)
-            r["by_day"] = spark.get(r["user"], {})
+            r["firewall"] = findings.get(r["user"], {})
+            r["max_level"] = worst([*(r.pop("levels") or "").split(","), *r["firewall"]])
+            r["by_day"] = by_day[r["user"]]
         return rows
 
     def user(self, user, f, bucket="day"):
         f.user = user
-        ov = self.overview(f, bucket)
-        if not ov["users"]:
+        d = self.overview(f, bucket)
+        if not d["users"]:
             return None
-        return {"user": ov["users"][0], "totals": ov["totals"], "series": ov["series"], "heatmap": ov["heatmap"],
-                "models": ov["models"], "sessions": self.sessions(f), "tools": self.tool_usage(f)}
-
-    def sessions(self, f, level=None, limit=2000):
-        w, a = f.where()
-        rows = self.q(f"""SELECT session, user, MAX(dept) AS dept, GROUP_CONCAT(DISTINCT agent) AS agents, MIN(ts) AS started,
-                MAX(ts) AS ended, COUNT(*) AS calls, SUM(total_tokens) AS tokens, SUM(cost) AS cost, SUM(1-ok) AS errors,
-                MAX(fw_rank) AS fw_rank, SUM(fw='block') AS blocked, SUM(duration_ms) AS llm_ms, MIN(id) AS first_call
-                FROM facts f{w} GROUP BY session ORDER BY started DESC LIMIT ?""", a + [limit])
-        sig = {}
-        if self.has_signals:
-            for r in self.q("SELECT session, level, COUNT(*) AS n FROM sig GROUP BY session, level"):
-                sig.setdefault(r["session"], {})[r["level"]] = r["n"]
-        titles = self._session_titles([r["first_call"] for r in rows])
-        for r in rows:
-            r["firewall"] = sig.get(r["session"], {})
-            ranks = [r["fw_rank"] or 0] + [level_rank(lv) for lv in r["firewall"]]
-            r["max_level"] = LEVELS[max(ranks) - 1] if max(ranks) else None
-            r["title"] = titles.get(r["first_call"])
-        if level:
-            rows = [r for r in rows if level_rank(r["max_level"]) >= level_rank(level)]
-        return rows
-
-    def _session_titles(self, call_ids):
-        """A short title per session: labels.title if the client sent one, else the first user message."""
-        out = {}
-        ids = [i for i in call_ids if i]
-        for i in range(0, len(ids), 500):
-            chunk = ids[i:i + 500]
-            lab = "labels" if "labels" in self.cols else "NULL"
-            for r in self.q(f"""SELECT id, json_extract({lab}, '$.title') AS t, request FROM calls
-                                 WHERE id IN ({','.join('?' * len(chunk))})""", chunk):
-                t = r["t"]
-                if not t:
-                    req = _j(r["request"])
-                    msgs = req.get("messages") if isinstance(req, dict) else None
-                    for m in msgs or []:
-                        if m.get("role") == "user" and isinstance(m.get("content"), str):
-                            t = m["content"]
-                            break
-                out[r["id"]] = (t or "").strip().replace("\n", " ")[:120] or None
-        return out
+        return {"user": d["users"][0], "totals": d["totals"], "series": d["series"], "heatmap": d["heatmap"],
+                "models": d["models"], "sessions": self.sessions(f), "tools": self.tool_usage(f)}
 
     def tool_usage(self, f):
-        """Which tools the LLM asked this user's agent to call, counted from the responses."""
-        w, a = f.where()
-        counts = {}
-        for r in self.q(f"SELECT c.response FROM calls c JOIN facts f ON f.id = c.id{w} AND f.finish = 'tool_calls'"
-                        if w else "SELECT c.response FROM calls c JOIN facts f ON f.id = c.id WHERE f.finish = 'tool_calls'", a):
-            msg = parse_response(r["response"]).get("message") or {}
-            for tc in msg.get("tool_calls") or []:
-                name = (tc.get("function") or {}).get("name") or "?"
-                counts[name] = counts.get(name, 0) + 1
-        return sorted(({"tool": k, "calls": v} for k, v in counts.items()), key=lambda x: -x["calls"])
+        """Which tools the LLM asked the agents to call."""
+        self.index_messages()
+        where, args = f.where()
+        return self.q(f"""SELECT tool, COUNT(*) AS calls FROM asked WHERE call_id IN (SELECT id FROM facts{where})
+                          GROUP BY tool ORDER BY calls DESC, tool""", args)
+
+    # --- sessions -----------------------------------------------------------------------------------
+    def sessions(self, f, level=None, limit=5000):
+        """Newest first. Title: labels.title if the client sent one, else the first user message."""
+        self.index_messages()
+        where, args = f.where()
+        rows = self.q(f"""SELECT session, user, MAX(dept) AS dept, GROUP_CONCAT(DISTINCT agent) AS agents, MIN(ts) AS started,
+                MAX(ts) AS ended, {SUMS}, SUM(duration_ms) AS llm_ms, MIN(id) AS first_call, GROUP_CONCAT(DISTINCT fw) AS levels,
+                COALESCE(MAX(title), (SELECT text FROM msg WHERE msg.session = facts.session AND role = 'user' ORDER BY id LIMIT 1)) AS title
+                FROM facts{where} GROUP BY session ORDER BY started DESC, first_call DESC""", args)
+        findings = {}
+        for r in self.q("SELECT session, level, COUNT(*) AS n FROM sig GROUP BY session, level"):
+            findings.setdefault(r["session"], {})[r["level"]] = r["n"]
+        for r in rows:
+            del r["sessions"], r["users"]   # always 1 here
+            r["title"] = (r["title"] or "").strip().replace("\n", " ")[:120] or None
+            r["firewall"] = findings.get(r["session"], {})
+            r["max_level"] = worst([*(r.pop("levels") or "").split(","), *r["firewall"]])
+        return [r for r in rows if level_rank(r["max_level"]) >= level_rank(level)][:limit]
 
     def session(self, session):
-        calls = self.q("SELECT c.*, f.user, f.dept, f.total_tokens, f.prompt_tokens, f.completion_tokens, f.cost AS cost"
-                       " FROM calls c JOIN facts f ON f.id = c.id WHERE f.session = ? ORDER BY c.id", (session,))
+        calls = self.calls_of(session)
         if not calls:
             return None
-        sigs = self.q("SELECT * FROM sig WHERE session = ? ORDER BY id", (session,)) if self.has_signals else []
-        acts = self.q("SELECT * FROM act WHERE session = ? ORDER BY id", (session,)) if self.has_actions else []
-        return build_session(session, calls, sigs, acts)
+        return build_session(session, calls, self.q("SELECT * FROM sig WHERE session = ? ORDER BY id", (session,)),
+                             self.q("SELECT * FROM act WHERE session = ? ORDER BY id", (session,)))
 
     def call(self, call_id):
-        rows = self.q("SELECT c.*, f.user, f.dept, f.session AS session_key FROM calls c JOIN facts f ON f.id = c.id"
-                      " WHERE c.id = ?", (call_id,))
+        """One raw row of the log, with its JSON columns parsed."""
+        rows = self.q(f"SELECT {RESOLVED}, f.session AS session_key, c.* FROM facts f JOIN main.calls c ON c.id = f.id"
+                      " WHERE f.id = ?", (call_id,))
         if not rows:
             return None
-        r = rows[0]
-        for k in ("request", "response", "usage", "labels", "error"):
-            if k in r:
-                r[k] = _j(r[k].strip() if isinstance(r[k], str) else r[k])
-        r["signals"] = self.q("SELECT * FROM sig WHERE call_id = ?", (call_id,)) if self.has_signals else []
-        return r
+        parsed = {k: parse_json(rows[0].get(k)) for k in ("request", "response", "usage", "labels", "error") if k in rows[0]}
+        return {**rows[0], **parsed, "signals": self.q("SELECT * FROM sig WHERE call_id = ?", (call_id,))}
 
+    # --- the other views ------------------------------------------------------------------------------
     def firewall(self, f, level=None, topic=None, limit=1000):
-        """Every finding, newest first, plus the counts the firewall page charts."""
+        """Findings, newest first, the counts the firewall page charts, and the admin actions."""
         if not self.has_signals:
             return {"enabled": False, "events": [], "topics": [], "actions": []}
-        w, a = f.where("s")
-        extra, ea = [], []
-        if level:
-            extra.append("s.level = ?"); ea.append(level)
-        if topic:
-            extra.append("s.topic = ?"); ea.append(topic)
-        if extra:
-            w = (w + " AND " if w else " WHERE ") + " AND ".join(extra)
-        events = self.q(f"SELECT s.* FROM sig s{w} ORDER BY s.ts DESC, s.id DESC LIMIT ?", a + ea + [limit])
-        topics = self.q(f"SELECT s.topic, s.level, COUNT(*) AS n, COUNT(DISTINCT s.user) AS users FROM sig s{w}"
-                        " GROUP BY s.topic, s.level", a + ea)
-        detectors = self.q(f"SELECT s.detector, s.level, COUNT(*) AS n FROM sig s{w} GROUP BY s.detector, s.level", a + ea)
-        aw, aa = f.where("x")
-        actions = self.q(f"SELECT x.* FROM act x{aw} ORDER BY x.ts DESC LIMIT ?", aa + [limit]) if self.has_actions else []
-        return {"enabled": True, "events": events, "topics": topics, "detectors": detectors, "actions": actions}
+        where, args = f.where(("level = ?", level), ("topic = ?", topic))
+        actions_where, actions_args = f.where()
+        return {
+            "enabled": True,
+            "events": self.q(f"SELECT * FROM sig{where} ORDER BY ts DESC, id DESC LIMIT ?", [*args, limit]),
+            "topics": self.q(f"SELECT topic, level, COUNT(*) AS n, COUNT(DISTINCT user) AS users FROM sig{where} GROUP BY topic, level", args),
+            "detectors": self.q(f"SELECT detector, level, COUNT(*) AS n FROM sig{where} GROUP BY detector, level", args),
+            "actions": self.q(f"SELECT * FROM act{actions_where} ORDER BY ts DESC, id DESC LIMIT ?", [*actions_args, limit]),
+        }
 
     def galaxy(self, f):
-        """Compact node lists for the 3D view: users and their sessions (messages load on demand)."""
-        users = self.users(f)
-        sessions = self.sessions(f, limit=5000)
-        keep = {"session", "user", "calls", "tokens", "max_level", "started", "title", "dept"}
-        return {"users": [{k: u[k] for k in ("user", "dept", "calls", "sessions", "tokens", "max_level", "is_system")}
-                          for u in users],
-                "sessions": [{k: s[k] for k in keep} for s in sessions]}
+        """Compact nodes for the 3D view: users and their sessions (calls load on demand)."""
+        pick = lambda row, keys: {k: row[k] for k in keys}  # noqa: E731
+        return {"users": [pick(u, ("user", "dept", "calls", "sessions", "tokens", "max_level", "is_system")) for u in self.users(f)],
+                "sessions": [pick(s, ("session", "user", "dept", "calls", "tokens", "max_level", "started", "title")) for s in self.sessions(f)]}
 
     def search(self, text, f, limit=100):
-        """Calls whose request or response contains `text` (case-insensitive LIKE)."""
-        w, a = f.where()
-        like = f"%{text}%"
-        cond = "(c.request LIKE ? OR c.response LIKE ?)"
-        sql = (f"SELECT f.id, f.ts, f.user, f.session, f.fw FROM facts f JOIN calls c ON c.id = f.id{w}"
-               f"{' AND ' if w else ' WHERE '}{cond} ORDER BY f.id DESC LIMIT ?")
-        rows = self.q(sql, a + [like, like, limit])
-        for r in rows:  # a snippet around the first hit, from the newest message only
-            c = self.q("SELECT request, response FROM calls WHERE id = ?", (r["id"],))[0]
-            for blob in (c["response"] or "", c["request"] or ""):
-                i = blob.lower().find(text.lower())
-                if i >= 0:
-                    r["snippet"] = blob[max(0, i - 80): i + 80 + len(text)].replace("\\n", " ")
-                    break
+        """Sessions whose messages contain `text` (any case): one hit each, at the message where it first appears."""
+        self.index_messages()
+        where, args = f.where()
+        rows = self.q(f"""SELECT f.id, f.ts, f.user, f.session, f.fw, m.role, m.text, COUNT(*) AS hits, MIN(m.id) AS first_hit
+                          FROM (SELECT * FROM facts{where}) f JOIN msg m ON m.call_id = f.id
+                          WHERE instr(m.lower, ?) GROUP BY f.session ORDER BY f.id DESC LIMIT ?""", [*args, text.lower(), limit])
+        for r in rows:
+            message = r.pop("text")
+            at = max(0, message.lower().find(text.lower()) - 80)
+            r["snippet"] = ("…" if at else "") + message[at: at + 160 + len(text)].replace("\n", " ")
+            del r["first_hit"]
         return rows
+
+    def compare(self, a, b):
+        """Two filters side by side (this week vs last, one user vs another): totals, daily series and what moved."""
+        sides = (a, b)
+
+        def movers(rows_of, key, value):
+            found = [{r[key]: r[value] for r in rows_of(f)} for f in sides]
+            both = [{"key": k, "a": found[0].get(k, 0), "b": found[1].get(k, 0)} for k in {**found[0], **found[1]}]
+            return sorted(both, key=lambda r: (-abs(r["b"] - r["a"]), str(r["key"])))
+
+        def grouped(table, column):
+            def rows(f):
+                where, args = f.where()
+                return self.q(f"SELECT {column} AS key, COUNT(*) AS n FROM {table}{where} GROUP BY 1", args)
+            return rows
+        return {"a": {"totals": self.totals(a), "series": self.series(a)}, "b": {"totals": self.totals(b), "series": self.series(b)},
+                "users": movers(grouped("facts", "user"), "key", "n"), "tools": movers(self.tool_usage, "tool", "calls"),
+                "models": movers(grouped("facts", "model"), "key", "n"), "topics": movers(grouped("sig", "topic"), "key", "n")}

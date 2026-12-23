@@ -1,4 +1,6 @@
 """HTTP-level acceptance tests: start the real server on a free port and call it like the UI does."""
+import csv
+import io
 import json
 import os
 import shutil
@@ -7,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -30,9 +33,9 @@ class TestServer(unittest.TestCase):
         cls.srv.shutdown()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def get(self, path):
+    def get(self, path, headers=None):
         try:
-            with urllib.request.urlopen(self.base + path) as r:
+            with urllib.request.urlopen(urllib.request.Request(self.base + path, headers=headers or {})) as r:
                 body = r.read()
                 return r.status, (json.loads(body) if r.headers.get("Content-Type") == "application/json" else body)
         except urllib.error.HTTPError as e:
@@ -50,7 +53,7 @@ class TestServer(unittest.TestCase):
     def test_R005_R021_every_view_endpoint_answers(self):
         """Proves: R-005, R-021 (the endpoints behind each drill-down level)."""
         for path in ("/api/overview", "/api/overview?bucket=week", "/api/users", "/api/user/omar", "/api/sessions?level=info",
-                     "/api/session/s2", "/api/call/3", "/api/firewall", "/api/galaxy", "/api/search?q=refund",
+                     "/api/session/s2", "/api/call/3", "/api/firewall", "/api/galaxy", "/api/search?q=refund", "/api/compare?from=2026-10-28&vs_to=2026-10-27",
                      "/api/overview?from=2026-10-28&to=2026-10-28&bucket=hour"):
             st, d = self.get(path)
             self.assertEqual(st, 200, path)
@@ -65,15 +68,32 @@ class TestServer(unittest.TestCase):
         self.assertIn(b"Session Console", body)
         self.assertEqual(self.get("/../console/server.py")[0], 404)
         self.assertEqual(self.get("/%2e%2e/console/server.py")[0], 404)
-        self.assertIn('default="127.0.0.1"', open(server.__file__).read())
+        self.assertIn('default="127.0.0.1"', Path(server.__file__).read_text())
+
+    def test_R019_only_requests_addressed_to_this_machine_are_answered(self):
+        """Proves: R-019. A web page whose domain points at 127.0.0.1 cannot read the log."""
+        self.assertEqual(self.get("/api/meta", {"Host": "evil.example:8095"})[0], 403)
+        for host in ("localhost:8095", "127.0.0.1", "[::1]:8095"):
+            self.assertEqual(self.get("/api/meta", {"Host": host})[0], 200, host)
+
+    def test_R030_compare_with_everyone(self):
+        """Proves: R-030 over HTTP: vs_user=* compares one user with everybody."""
+        d = self.get("/api/compare?user=omar&vs_user=*")[1]
+        self.assertEqual((d["a"]["totals"]["calls"], d["b"]["totals"]["calls"]), (2, 5))
+
+    def test_R031_tables_as_csv(self):
+        """Proves: R-031. Firewall counts are columns; text that looks like a formula is quoted."""
+        st, body = self.get("/api/sessions?format=csv&level=block")
+        rows = list(csv.DictReader(io.StringIO(body.decode())))
+        self.assertEqual([(r["session"], r["firewall_block"], r["firewall_warning"]) for r in rows], [("s3", "1", "2")])
+        self.assertEqual(self.get("/api/overview?format=csv")[0], 400)
+        self.assertEqual(server.to_csv([{"title": "=1+1", "n": -1}]), "title,n\n'=1+1,-1\n")
 
     def test_R016_live_append_visible_without_restart(self):
         """Proves: R-016 over HTTP: the proxy appends, the next request sees it."""
         p = os.path.join(self.tmp, "v1.db")
         before = self.get("/api/meta?db=v1")[1]["calls"]
-        time.sleep(0.05)
         fixtures.add_call(p, 50, "2026-10-29T09:00:00Z", "raj", "live")
-        os.utime(p, None)
         self.assertEqual(self.get("/api/meta?db=v1")[1]["calls"], before + 1)
 
 
@@ -87,8 +107,9 @@ class TestDemoData(unittest.TestCase):
         self.assertIn("vxc-day-2026-11-13.db", names)
         t = time.time()
         logs = server.Logs(paths)
-        self.assertLess(time.time() - t, 5)
         s = logs.get("vxc-4-weeks")
+        s.index_messages()   # the server does this in the background as it starts
+        self.assertLess(time.time() - t, 5)
         m = s.meta()
         self.assertGreater(m["calls"], 4000)
         self.assertTrue(m["has_signals"])

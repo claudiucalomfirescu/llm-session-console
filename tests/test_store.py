@@ -5,10 +5,11 @@ import shutil
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from console.store import Filters, Store  # noqa: E402
-from console.transcript import parse_response  # noqa: E402
+from console.transcript import build_session, new_messages, parse_response  # noqa: E402
 from tests import fixtures  # noqa: E402
 
 
@@ -24,18 +25,18 @@ class Base(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def f(self, **q):
-        return Filters({k: [v] for k, v in q.items()})
+        return Filters(q)
 
 
 class TestSchema(Base):
     def test_R001_never_writes_to_the_log(self):
         """Proves: R-001. The file is byte-identical after every endpoint has run."""
         p = self.paths["v2"]
-        before = hashlib.sha256(open(p, "rb").read()).hexdigest()
+        before = hashlib.sha256(Path(p).read_bytes()).hexdigest()
         s = Store(p)
         s.overview(Filters()); s.users(Filters()); s.session("s3"); s.firewall(Filters()); s.galaxy(Filters())
         s.search("refund", Filters()); s.call(1); s.refresh()
-        self.assertEqual(before, hashlib.sha256(open(p, "rb").read()).hexdigest())
+        self.assertEqual(before, hashlib.sha256(Path(p).read_bytes()).hexdigest())
         with self.assertRaises(Exception):
             s.db.execute("INSERT INTO main.calls (id) VALUES (99)")
 
@@ -111,6 +112,7 @@ class TestAggregates(Base):
         self.assertEqual(days[2]["block"], 1)
         weeks = s.series(Filters(), "week")
         self.assertEqual([(w["bucket"], w["calls"]) for w in weeks], [("2026-10-26", 5)])
+        self.assertEqual([(w["info"], w["warning"], w["block"]) for w in weeks], [(1, 2, 1)])   # findings follow the bucket
         hours = s.series(self.f(**{"from": "2026-10-26", "to": "2026-10-26"}), "hour")
         self.assertEqual([h["bucket"] for h in hours], ["2026-10-26T09:00", "2026-10-26T10:00"])
         hours = s.series(self.f(**{"from": "2026-10-28", "to": "2026-10-28"}), "hour")
@@ -212,8 +214,19 @@ class TestDrillDown(Base):
     def test_R014_search(self):
         """Proves: R-014."""
         hits = self.stores["v2"].search("gmail", Filters())
-        self.assertEqual([h["id"] for h in hits], [4])
+        self.assertEqual([(h["id"], h["role"]) for h in hits], [(4, "user")])
         self.assertIn("gmail", hits[0]["snippet"])
+
+    def test_R014_search_reads_messages_not_raw_json(self):
+        """Proves: R-014. One hit per session, at the call that first said it; accents, % and tool lists behave."""
+        s = self.stores["v2"]
+        self.assertEqual([(h["session"], h["id"], h["hits"]) for h in s.search("refund", Filters())], [("s2", 2, 2)])
+        self.assertEqual([h["session"] for h in s.search("REFUND", self.f(user="maya"))], [])
+        self.assertEqual(s.search("100%", Filters()), [])            # % is a character, not a wildcard
+        self.assertEqual(s.search("support agent", Filters()), [])   # the system prompt is not a message
+        p = fixtures.build(self.tmp, "v1")
+        fixtures.add_call(p, 7, "2026-10-29T08:00:00Z", "raj", "s9", {"role": "tool", "tool_call_id": "x", "content": '{"name": "M\\u00fcller", "price": "5 \\u20ac"}'})
+        self.assertEqual([h["session"] for q in ("müller", "5 €") for h in Store(p).search(q, Filters())], ["s9", "s9"])
 
     def test_R016_live_rows_appear_after_refresh(self):
         """Proves: R-016."""
@@ -223,8 +236,42 @@ class TestDrillDown(Base):
         self.assertEqual(s.refresh(), 1)
         self.assertIn("raj", {u["user"] for u in s.users(Filters())})
 
+    def test_R016_a_replaced_log_is_read_from_the_start(self):
+        """Proves: R-016. Deleting and recreating the log (demo/live_replay.py does) starts over instead of going stale."""
+        p = fixtures.build(self.tmp, "v1")
+        s = Store(p)
+        fresh = os.path.join(self.tmp, "fresh")
+        os.makedirs(fresh, exist_ok=True)
+        new = fixtures.build(fresh, "v2")
+        os.replace(new, p)
+        s.refresh_if_changed()
+        self.assertTrue(s.has_signals)
+        self.assertEqual(s.meta()["calls"], 6)
+
+    def test_R010_an_answer_the_client_sends_back_is_not_new(self):
+        """Proves: R-010. Clients re-send null content as "" or trim it; and may drop old messages to save tokens."""
+        ask, tool = {"role": "user", "content": "hi"}, {"role": "tool", "tool_call_id": "t", "content": "1"}
+        call = [{"id": "t", "function": {"name": "f", "arguments": "{}"}}]
+        answer = {"role": "assistant", "content": None, "tool_calls": call}
+        self.assertEqual(new_messages([ask, answer], [ask, {**answer, "content": ""}, tool]), [tool])
+        self.assertEqual(new_messages([fixtures.SYS, ask, answer], [fixtures.SYS, answer, tool]), [tool])
+        other = {"role": "user", "content": "another conversation"}
+        self.assertEqual(new_messages([fixtures.SYS, ask, answer], [fixtures.SYS, other]), [other])
+
+    def test_R003_resolved_columns_reach_the_session(self):
+        """Proves: R-003 in the detail views: a call without a user shows the resolved one there too."""
+        p = os.path.join(self.tmp, "nouser.db")
+        import sqlite3
+        db = sqlite3.connect(p)
+        db.execute("CREATE TABLE calls (id INTEGER PRIMARY KEY, ts TEXT, user TEXT, agent TEXT, session TEXT, total_tokens INTEGER, usage TEXT)")
+        db.execute("""INSERT INTO calls VALUES (1, '2026-10-26T09:00:00Z', NULL, 'bot', 'x', NULL, '{"total_tokens": 9}')""")
+        db.commit()
+        db.close()
+        s = Store(p)
+        self.assertEqual((s.session("x")["user"], s.session("x")["totals"]["tokens"], s.call(1)["user"]), ("bot", 9, "bot"))
+
     def test_R103_streamed_responses(self):
-        """Proves: R-103. An SSE response is reassembled into one message with its tool calls."""
+        """Proves: R-103, R-032. An SSE response is reassembled into one message with its tool calls."""
         sse = "\n".join([
             'data: {"choices":[{"delta":{"content":"Hel"}}]}',
             'data: {"choices":[{"delta":{"content":"lo","tool_calls":[{"index":0,"id":"t","function":{"name":"kb_","arguments":"{}"}}]}}]}',
@@ -234,6 +281,28 @@ class TestDrillDown(Base):
         self.assertEqual(r["message"]["content"], "Hello")
         self.assertEqual(r["message"]["tool_calls"][0]["function"]["name"], "kb_search")
         self.assertEqual(r["finish_reason"], "tool_calls")
+        r = parse_response(': OPENROUTER PROCESSING\n\ndata: {"choices":[{"delta":{"reasoning":"Hm."}}]}\n\ndata: {"choices":[{"delta":{"content":"Hi"}}]}')
+        self.assertEqual((r["message"]["content"], r["message"]["reasoning"]), ("Hi", "Hm."))
+
+    def test_R010_content_parts_become_text(self):
+        """Proves: R-010 for multimodal messages: text parts are shown, other parts are named."""
+        ask = {"role": "user", "content": [{"type": "text", "text": "What is this?"}, {"type": "image_url", "image_url": {}}]}
+        d = build_session("s", [{"id": 1, "ts": "t", "request": {"messages": [ask]}, "response": None}], [], [])
+        self.assertEqual(d["steps"][0]["input"][0]["content"], "What is this?\n[image_url]")
+
+
+class TestCompare(Base):
+    def test_R030_two_periods_side_by_side(self):
+        """Proves: R-030. Totals for each side and what moved, largest change first."""
+        d = self.stores["v2"].compare(self.f(**{"from": "2026-10-28"}), self.f(to="2026-10-27"))
+        self.assertEqual((d["a"]["totals"]["calls"], d["b"]["totals"]["calls"]), (2, 3))
+        self.assertEqual(d["users"], [{"key": "omar", "a": 0, "b": 2}, {"key": "lena", "a": 1, "b": 0}, {"key": "maya", "a": 1, "b": 1}])
+        self.assertEqual(d["tools"], [{"key": "kb_search", "a": 0, "b": 1}])
+        self.assertEqual(d["topics"][0], {"key": "customer_pii_leak", "a": 2, "b": 1})
+
+    def test_R030_two_users_side_by_side(self):
+        d = self.stores["v2"].compare(self.f(user="maya"), self.f(user="omar"))
+        self.assertEqual((d["a"]["totals"]["sessions"], d["b"]["totals"]["sessions"]), (2, 1))
 
 
 class TestOwnerFixtures(unittest.TestCase):

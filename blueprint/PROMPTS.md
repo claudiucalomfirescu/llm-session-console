@@ -18,8 +18,8 @@ Build a local, read-only web console over an LLM proxy's SQLite log:
   structure is yours.
 - Read logs in the shapes K-log-schema@1 and @2 and the legacy shape (tests/fixtures.py builds all
   three). Never write to a log and never hold a read transaction open.
-- The UI is a single page with hash routes (#/, #/u/<user>, #/s/<session>?call=&replay=1, #/fw, #/galaxy,
-  #/search) where every filter is in the URL; charts are plain SVG; the galaxy uses a vendored copy
+- The UI is a single page with hash routes (#/, #/u/<user>, #/sessions, #/s/<session>?call=&replay=1, #/fw,
+  #/compare, #/galaxy, #/search) where every filter is in the URL; charts are plain SVG; the galaxy uses a vendored copy
   of Three.js. No CDN, no network at runtime.
 - With no arguments the program serves demo/data/*.db.xz (unpack them to demo/data/.cache/).
 - Port tests/ to <LANGUAGE> keeping every test name and the R-id it proves; keep demo/data/ as is.
@@ -109,7 +109,7 @@ shifted times, labels.replay_of), compressed with xz. Write demo/live_replay.py.
 - **Goal:** the 2D console.
 - **Delivers:** R-021, R-023, R-024, R-104
 - **Read first:** GOAL.md success criteria, SPEC.md R-021…R-024, the API output of the demo log
-- **Done when:** DEMO.md steps 1–7 and 9–10 work in a browser with no console errors
+- **Done when:** DEMO.md steps 1–7 and 10 work in a browser with no console errors
 
 ```text
 Write web/index.html, app.css, charts.js and app.js, no framework and no CDN. Header: view tabs
@@ -129,7 +129,7 @@ Light and dark via CSS variables; respect prefers-reduced-motion.
 - **Goal:** the same hierarchy in a 3D space you can fly through.
 - **Delivers:** R-013, R-022
 - **Read first:** SPEC.md R-022
-- **Done when:** DEMO.md step 8 works; no console errors
+- **Done when:** DEMO.md step 9 works; no console errors
 
 ```text
 Write web/galaxy.js as an ES module using the vendored three.module.min.js and OrbitControls (import
@@ -175,4 +175,25 @@ Improve the session and day views without new endpoints except where a test need
 5. When the view covers one day, show a day timeline: lanes = users (sorted by dept), bars = sessions,
    colour = worst level, click opens the session. Merge the firewall KPI tiles into one.
 Do not re-render the session page on window resize (it would stop a replay).
+```
+
+### P-09 · Compare, export, search by message (2026-12-23)
+- **Goal:** answer "what changed?" and "who said that?", and share a view without sharing the log.
+- **Delivers:** R-030…R-032, and R-010, R-014, R-016, R-019 as now worded
+- **Done when:** the tests named R010, R014, R016, R019, R030, R031 pass and DEMO steps 5, 6, 8 and 10 look as described
+
+```text
+Read SPEC.md. Keep K-console-api@1 compatible: only add fields and routes.
+1. Index every message of every session once, in memory, from the same walk that builds the session
+   view: search it (one hit per session, at the call that first said it) and take session titles and
+   tool counts from it. Undo JSON escapes so "é" and "€" are found. Build it in the background.
+2. An answer the client sends back is not new, even if null became "" or spaces were trimmed; if the
+   client shortened its history, continue after the last answer already shown.
+3. Compare two filters: totals with change, a day-by-day line chart, and the users, tools, topics and
+   models that moved most. Default: the newest whole weeks against as many weeks before.
+4. Export the current view as one HTML file without script, and its table as CSV.
+5. Show the model's reasoning folded above its answer, highlight firewall matches inside tool results
+   and tool arguments too, list all sessions of all users, and announce new calls without redrawing.
+6. While bound to localhost, answer only requests whose Host is this machine.
+Keep one module per view, no framework, no build step.
 ```
