@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Session Console Explained</title>
+<meta name="claude:search" content="An animated explainer of llm-session-console, a read-only viewer for the logs of an LLM proxy. Five scenes show what it is, why raw logs are unreadable, and how one blocked message travels from an agent to the drill-down, with play and step buttons. Also a chart of daily calls, a galaxy sketch, the feature list and setup commands.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
 /* Layout: one reading column of five scenes; scene 3 is a two-pane stepper (diagram | what the screen shows). */
@@ -300,7 +301,7 @@ Authorization: Bearer dummy</pre>
        tokens 0 · firewall <span class="bad">block</span></pre>` },
     { at: "ui", hot: ["n-ui"], wires: ["w5"], funnel: 1, html: `
       <h3>6 · All traffic → tom-becker</h3>
-      <p>The global view shows 4,409 calls over four weeks. Tom is third by volume and carries the most blocks; one click opens his page.</p>
+      <p>The global view shows 4,409 calls over four weeks. Tom is third by volume and second by blocks; one click opens the page for that user.</p>
       <div class="tiles"><div class="tile"><b>460</b><span>calls</span></div><div class="tile"><b>87</b><span>sessions</span></div><div class="tile"><b>3.8M</b><span>tokens</span></div><div class="tile block"><b>18</b><span>blocks</span></div></div>` },
     { at: "ui", hot: ["n-ui"], wires: [], funnel: 2, html: `
       <h3>7 · → Thursday 29 October</h3>
