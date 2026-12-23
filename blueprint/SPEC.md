@@ -104,7 +104,7 @@ Without `--db`, every `demo/data/*.db.xz` is unpacked to `demo/data/.cache/` and
 | R-017 | Calls without a session id MUST be grouped into one session per user per day. | test `test_R017_sessions_without_id_group_per_user_and_day` |
 | R-018 | `python3 -m console` with no arguments MUST serve the bundled demo logs, offline, with no dependency outside the Python standard library (Three.js is vendored). | test `test_R018_bundled_demo_logs_unpack_and_load` |
 | R-019 | The server MUST bind 127.0.0.1 by default, refuse paths outside `web/`, and then answer only requests whose `Host` is this machine (no DNS rebinding). | test `test_R019_*` |
-| R-020 | Several logs MUST be servable at once and selected with `db=`; an unknown name is a 404. | test `test_R020_several_logs_selected_by_db` |
+| R-020 | Several logs MUST be servable at once and selected with `db=`; an unknown name is a 404. Logs with the same file name are told apart by their project folder. | test `test_R020_several_logs_selected_by_db` |
 | R-021 | Drill-down UI: global → user → day → session → call, each level reachable by one click (chart bar, table row), with a breadcrumb and removable filter chips; every view is a URL. | manual: demo/DEMO.md steps 1–6; endpoints by test `test_R005_R021_every_view_endpoint_answers` |
 | R-022 | Galaxy UI: drag to rotate, scroll to zoom; click a star (user) to fly to it, a planet (session) to show its calls as moons, a moon to read that call; each panel links into the drill-down; Esc returns to the overview. | manual: demo/DEMO.md step 9 |
 | R-023 | On a log without firewall tables the UI MUST hide firewall numbers and say why on the firewall page. | manual: demo/DEMO.md step 10; API by test `test_R012_firewall_view` |

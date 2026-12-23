@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .store import LEVELS, Filters, Store
@@ -53,9 +54,13 @@ class Logs:
 
     def __init__(self, paths):
         self.stores = {}
+        stems = [Path(p).stem for p in paths]
         for path in paths:
             store = Store(path)
-            while store.name in self.stores:   # two files called proxy.db
+            if stems.count(store.name) > 1:   # two files called proxy.db: say whose, "llm-proxy-log/proxy"
+                folder = Path(path).resolve().parent
+                store.name = f"{(folder.parent if folder.name == 'logs' else folder).name}/{store.name}"
+            while store.name in self.stores:
                 store.name += "+"
             self.stores[store.name] = store
 
@@ -191,7 +196,10 @@ def main(argv=None):
     for m in logs.list():
         print(f"  {m['name']:<28} {m['calls']:>6} calls  {m['users']:>3} users  {m['first']} .. {m['last']}"
               f"  firewall={'yes' if m['has_signals'] else 'no'}  users from {m['identity']}")
-    server = ThreadingHTTPServer((a.host, a.port), make_handler(logs, any_host=a.host not in LOCAL))
+    try:
+        server = ThreadingHTTPServer((a.host, a.port), make_handler(logs, any_host=a.host not in LOCAL))
+    except OSError as e:
+        sys.exit(f"cannot listen on {a.host}:{a.port}: {e.strerror}. Choose another port with --port.")
     threading.Thread(target=logs.warm_up, daemon=True).start()
     print(f"loaded in {time.time() - started:.1f}s · console on http://{a.host}:{a.port}/", flush=True)
     try:

@@ -24,6 +24,7 @@ class TestServer(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
         paths = [fixtures.build(cls.tmp, "v2"), fixtures.build(cls.tmp, "v1")]
+        cls.v2 = paths[0]
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(server.Logs(paths)))
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
@@ -49,6 +50,20 @@ class TestServer(unittest.TestCase):
         self.assertTrue(self.get("/api/meta")[1]["has_signals"])           # first log is the default
         self.assertFalse(self.get("/api/meta?db=v1")[1]["has_signals"])
         self.assertEqual(self.get("/api/meta?db=nope")[0], 404)
+
+    def test_R020_logs_with_the_same_file_name_are_named_by_project(self):
+        """Proves: R-020 (every proxy calls its log logs/proxy.db)."""
+        paths = [os.path.join(self.tmp, *p) for p in (("one", "logs", "proxy.db"), ("two", "logs", "proxy.db"), ("two", "copy", "proxy.db"))]
+        for path in paths:
+            os.makedirs(os.path.dirname(path))
+            shutil.copy(self.v2, path)
+        self.assertEqual(list(server.Logs(paths).stores), ["one/proxy", "two/proxy", "copy/proxy"])
+        self.assertEqual(list(server.Logs(paths[:1]).stores), ["proxy"])
+
+    def test_a_port_in_use_is_explained(self):
+        with self.assertRaises(SystemExit) as stop:
+            server.main(["--db", self.v2, "--port", str(self.srv.server_port)])
+        self.assertIn("--port", str(stop.exception))
 
     def test_R005_R021_every_view_endpoint_answers(self):
         """Proves: R-005, R-021 (the endpoints behind each drill-down level)."""

@@ -45,7 +45,7 @@ Five recorded logs are included, up to 4,409 real LLM calls by the AI employees 
 - **Leave it open** while the proxy writes: a "new calls" notice appears, and one click loads them.
 
 More to look at: a [video tour](explainers/console-explainer.mp4) (80 s, no sound) and an animated explainer of how
-it works ([published](https://claude.ai/artifact/PezDkCy9QLtZon76eJiGnT), [source](explainers/index.html)).
+it works, `explainers/index.html`, to open in your browser.
 
 ## Use it on your own log
 ```bash
