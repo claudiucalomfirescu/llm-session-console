@@ -18,7 +18,7 @@ company org chart; it did not let you move between the big picture and the detai
 - Secondary: a learner or presenter who wants to *see* multi-agent traffic (the 3D galaxy view).
 
 ## Success looks like
-1. A fresh clone shows four weeks of real multi-agent traffic within one minute: `python3 -m console`,
+1. A fresh clone shows four weeks of multi-agent traffic, built from real recorded sessions, within one minute: `python3 -m console`,
    no API key, no network, no install beyond Python 3.10+.
 2. From the global view a reader reaches any single LLM call in at most four clicks
    (all → user → day → session → call), and every step has a breadcrumb back.

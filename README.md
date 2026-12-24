@@ -18,9 +18,10 @@ cd llm-session-console
 python3 -m console              # Python 3.10+, standard library only
 # open http://127.0.0.1:8095/
 ```
-Five recorded logs are included, up to 4,409 real LLM calls by the AI employees of a
-[simulated car dealership](https://github.com/claudiucalomfirescu/vxc-motors-sim).
-[demo/DEMO.md](demo/DEMO.md) walks through them in ten steps.
+Five logs are included, most of them from the AI employees of a
+[simulated car dealership](https://github.com/claudiucalomfirescu/vxc-motors-sim). The one that opens first covers four
+weeks and 4,409 LLM calls: two days recorded live, and earlier days filled with copies of those real sessions, so
+that the charts have a history to show. [demo/DEMO.md](demo/DEMO.md) says what each log is and walks through them in ten steps.
 
 > [!IMPORTANT]
 > **This repo publishes the blueprint, not just the code.** Most projects share only their code.
